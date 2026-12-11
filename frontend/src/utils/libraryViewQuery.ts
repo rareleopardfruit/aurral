@@ -27,6 +27,7 @@ import {
   type LibraryStatus,
 } from "../../../lib/libraryStatus.ts";
 import type { SelectOption } from "../components/Select.tsx";
+import { serverScoped } from "./server.ts";
 
 export const LIBRARY_PAGE_SIZE = 100;
 // Page sizes a Library list offers; the server serves at most 100 a page.
@@ -56,6 +57,28 @@ export const librarySortOptions = (section: LibraryViewId) => LIBRARY_SORT_OPTIO
 
 export const libraryDefaultSort = (section: LibraryViewId) =>
   librarySortOptions(section)[0]?.value ?? "name";
+
+const librarySortKey = (userId: number | null | undefined, section: LibraryViewId) =>
+  serverScoped(`library-sort:${section}:${userId ?? "anonymous"}`);
+
+export function readLibrarySort(userId: number | null | undefined, section: LibraryViewId) {
+  try {
+    return window.localStorage.getItem(librarySortKey(userId, section));
+  } catch {
+    return null;
+  }
+}
+
+export function rememberLibrarySort(
+  userId: number | null | undefined,
+  section: LibraryViewId,
+  sort: string,
+  direction: string,
+) {
+  try {
+    window.localStorage.setItem(librarySortKey(userId, section), `${sort}:${direction}`);
+  } catch {}
+}
 
 export const LIBRARY_STATUS_LABELS = {
   monitored: "Monitored",
@@ -99,15 +122,34 @@ const parsePositivePageIndex = (raw: string | null) => {
   return Number.isSafeInteger(page) && page > 1 ? page : 1;
 };
 
-export const libraryListParams = (section: LibraryViewId, searchParams: URLSearchParams) => {
-  const requestedSort = searchParams.get("sort");
-  const requestedSize = Number(searchParams.get("size"));
-  const requestedStatus = searchParams.get("status");
+// The address names the sort when it carries one; otherwise the sort the user last
+// chose for this section applies.
+const librarySortParams = (
+  section: LibraryViewId,
+  searchParams: URLSearchParams,
+  rememberedSort: string | null,
+) => {
+  const [savedSort, savedDirection] = rememberedSort?.split(":") ?? [];
+  const sortInAddress = searchParams.has("sort") || searchParams.has("dir");
+  const requestedSort = searchParams.get("sort") ?? savedSort;
+  const requestedDirection = sortInAddress ? searchParams.get("dir") : savedDirection;
   return {
     sort:
       librarySortOptions(section).find((option) => option.value === requestedSort)?.value ??
       libraryDefaultSort(section),
-    direction: searchParams.get("dir") === "desc" ? "desc" : "asc",
+    direction: requestedDirection === "desc" ? "desc" : "asc",
+  };
+};
+
+export const libraryListParams = (
+  section: LibraryViewId,
+  searchParams: URLSearchParams,
+  rememberedSort: string | null = null,
+) => {
+  const requestedSize = Number(searchParams.get("size"));
+  const requestedStatus = searchParams.get("status");
+  return {
+    ...librarySortParams(section, searchParams, rememberedSort),
     pageIndex: parsePositivePageIndex(searchParams.get("page")),
     pageSize: (LIBRARY_PAGE_SIZES as readonly number[]).includes(requestedSize)
       ? requestedSize
