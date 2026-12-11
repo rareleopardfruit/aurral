@@ -12202,11 +12202,25 @@ button.playlist-detail__cover {
 }
 
 .global-player__controls {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: center;
   gap: 0.5rem;
   min-height: 2.5rem;
+}
+
+.global-player__controls > :first-child {
+  justify-self: end;
+}
+
+.global-player__controls > :last-child {
+  justify-self: start;
+}
+
+.global-player__control-group {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
 }
 
 .global-player__control {
@@ -12257,7 +12271,8 @@ button.playlist-detail__cover {
 }
 
 .global-player__control.global-player__shuffle.is-active,
-.global-player__control.global-player__repeat.is-active {
+.global-player__control.global-player__repeat.is-active,
+.global-player__control.global-player__queue.is-active {
   border-color: transparent;
   background: transparent;
   color: var(--aurral-text);
@@ -12265,7 +12280,8 @@ button.playlist-detail__cover {
 
 @media (hover: hover) and (pointer: fine) {
   .global-player__control.global-player__shuffle.is-active:hover:not(:disabled),
-  .global-player__control.global-player__repeat.is-active:hover:not(:disabled) {
+  .global-player__control.global-player__repeat.is-active:hover:not(:disabled),
+  .global-player__control.global-player__queue.is-active:hover:not(:disabled) {
     border-color: transparent;
     background: transparent;
     color: var(--aurral-text);
