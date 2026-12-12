@@ -55,6 +55,7 @@ import { useAuth } from "../contexts/AuthContext";
 import { SettingsLink } from "../navigation/settingsRoute";
 import { useToast } from "../contexts/ToastContext";
 import { useOptionalAuth } from "../contexts/AuthContext";
+import { userToggle } from "../hooks/userToggle.ts";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { resolveEntityFriend, useConnectedFriendLibraries } from "../hooks/useFriendLibraries.ts";
 import { libraryClient } from "../utils/api/clients/library.ts";
@@ -1108,7 +1109,7 @@ function LibraryToolbar({
   filterButtonRef,
   onChangeQuery,
   onChangeSort,
-  onUpdateParams,
+  onChangeView,
   onToggleFilters,
 }: {
   section: string;
@@ -1126,10 +1127,7 @@ function LibraryToolbar({
   filterButtonRef: React.RefObject<HTMLButtonElement | null>;
   onChangeQuery: (value: string) => void;
   onChangeSort: (sort: string, direction: string) => void;
-  onUpdateParams: (
-    changes: Record<string, string | number | null | undefined>,
-    options?: { replace?: boolean },
-  ) => void;
+  onChangeView: (mode: "grid" | "list") => void;
   onToggleFilters: () => void;
 }) {
   const lowerLabel = sectionLabel.toLocaleLowerCase();
@@ -1169,7 +1167,7 @@ function LibraryToolbar({
         <div className="native-library-view-toggle" aria-label="Library view">
           <TooltipButton
             className={`native-library-icon-button${viewMode === "grid" ? " is-active" : ""}`}
-            onClick={() => onUpdateParams({ view: null }, { replace: true })}
+            onClick={() => onChangeView("grid")}
             label="Grid view"
             aria-label="Grid view"
             aria-pressed={viewMode === "grid"}
@@ -1178,7 +1176,7 @@ function LibraryToolbar({
           </TooltipButton>
           <TooltipButton
             className={`native-library-icon-button${viewMode === "list" ? " is-active" : ""}`}
-            onClick={() => onUpdateParams({ view: "list" }, { replace: true })}
+            onClick={() => onChangeView("list")}
             label="List view"
             aria-label="List view"
             aria-pressed={viewMode === "list"}
@@ -1400,6 +1398,30 @@ function useSyncQueryOnNavigation(
   }, [navigationType, queryTimerRef, searchParams, urlQuery]);
 }
 
+const artistsListView = userToggle("library-artists-list-view", false);
+const albumsListView = userToggle("library-albums-list-view", false);
+
+// The address names the view when it carries one; otherwise the view the user last
+// chose for artists or albums applies.
+function useLibraryViewMode(
+  tab: string | undefined,
+  searchParams: URLSearchParams,
+  updateViewParams: (
+    changes: Record<string, string | null>,
+    options?: { replace?: boolean },
+  ) => void,
+) {
+  const userId = useOptionalAuth()?.user?.id;
+  const listView = tab === "albums" ? albumsListView : artistsListView;
+  const savedList = listView.use() && (tab === "artists" || tab === "albums");
+  const requested = searchParams.get("view") ?? (savedList ? "list" : "grid");
+  const changeView = (mode: "grid" | "list") => {
+    listView.set(userId, mode === "list");
+    updateViewParams({ view: mode === "list" ? mode : null }, { replace: true });
+  };
+  return { viewMode: requested === "list" ? "list" : "grid", changeView };
+}
+
 function useLibraryRouteParams(
   routeSection: string | undefined,
   routeArtistId: string | undefined,
@@ -1424,7 +1446,6 @@ function useLibraryRouteParams(
   const sortOptions = librarySortOptions(section);
   const defaultSort = libraryDefaultSort(section);
   const listParams = libraryListParams(section, searchParams, readLibrarySort(userId, section));
-  const viewMode = searchParams.get("view") === "list" ? "list" : "grid";
   const normalizedQuery = query.trim() ? urlQuery.trim().toLocaleLowerCase() : "";
 
   const updateViewParams = (
@@ -1449,6 +1470,7 @@ function useLibraryRouteParams(
       { replace: true },
     );
   };
+  const { viewMode, changeView } = useLibraryViewMode(tab, searchParams, updateViewParams);
   const updateViewParamsRef = useRef(updateViewParams);
   useEffect(() => {
     updateViewParamsRef.current = updateViewParams;
@@ -1514,6 +1536,7 @@ function useLibraryRouteParams(
     selectedStatus: listParams.status,
     viewMode,
     normalizedQuery,
+    changeView,
     updateViewParams,
     updateViewParamsRef,
     changeQuery,
@@ -2755,7 +2778,7 @@ function LibraryMainHeader({
             filterButtonRef={route.filterButtonRef}
             onChangeQuery={route.changeQuery}
             onChangeSort={route.changeSort}
-            onUpdateParams={route.updateViewParams}
+            onChangeView={route.changeView}
             onToggleFilters={() => route.setFiltersOpen(!filtersVisible)}
           />
           {filtersVisible && (
