@@ -13829,6 +13829,43 @@ button.playlist-detail__cover {
   padding: 0 0.5rem 0.75rem;
 }
 
+.player-queue__pinned {
+  display: grid;
+  flex: none;
+  gap: 0.75rem;
+  padding: 0 0.5rem 0.25rem;
+}
+
+.player-queue__pinned > .lounge-section {
+  max-height: 30dvh;
+  margin-inline: -0.5rem;
+  padding-inline: 0.875rem;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
+.player-queue__footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: auto;
+  padding: 0.25rem 0.5rem;
+}
+
+.player-queue__footer-autoplay {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-inline-start: auto;
+  color: var(--aurral-text-muted);
+  font-size: var(--aurral-font-xs);
+}
+
+.player-queue__footer-autoplay label {
+  cursor: pointer;
+}
+
 .player-queue__section {
   display: grid;
   gap: 0.25rem;
@@ -13873,6 +13910,10 @@ button.playlist-detail__cover {
   font-size: var(--aurral-font-xl);
   font-weight: 700;
   letter-spacing: var(--aurral-tracking-title);
+}
+
+.player-queue__section-header > .player-queue__heading {
+  text-box: trim-both cap alphabetic;
 }
 
 .player-queue__source,
