@@ -13815,8 +13815,21 @@ button.playlist-detail__cover {
   padding: 0 0.5rem 0.75rem;
 }
 
-.player-queue__footer {
+.player-queue__pinned {
+  display: grid;
   flex: none;
+  gap: 0.75rem;
+  padding: 0 0.5rem 0.25rem;
+}
+
+.player-queue__pinned:not(:has(> .player-queue__section-header)) {
+  padding-bottom: 0.75rem;
+}
+
+.player-queue__footer {
+  display: grid;
+  flex: none;
+  gap: 0.25rem;
   margin-top: auto;
   padding: 0.25rem 0.5rem 0.75rem;
 }
