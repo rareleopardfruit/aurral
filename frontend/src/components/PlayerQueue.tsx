@@ -14,7 +14,7 @@ import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { SortableList } from "./SortableList";
-import { GripVertical, ListMusic, Music, Plus, X } from "./icons";
+import { GripVertical, ListMusic, Music, Plus, Stop, X } from "./icons";
 import {
   useAudioQueue,
   useAudioQueueActions,
@@ -52,6 +52,28 @@ import {
 export { PlayerRail, usePlayerRail, type PlayerPanelView, type PlayerRailState };
 
 type QueueEntry = AudioQueueValue["upcoming"][number];
+
+export function useStopQueue() {
+  const { clearQueue } = useAudioQueueActions();
+  const { addToast } = useToast();
+  return () => {
+    const undo = clearQueue();
+    addToast(
+      { message: "Queue cleared", action: { label: "Undo", onClick: undo }, duration: 8000 },
+      "success",
+    );
+  };
+}
+
+function StopQueueButton() {
+  const stop = useStopQueue();
+  return (
+    <button type="button" className="btn btn-ghost-danger btn-xs" onClick={stop}>
+      <Stop aria-hidden="true" />
+      Stop and clear queue
+    </button>
+  );
+}
 
 function QueueArt({ src }: { src?: string | null }) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
@@ -624,32 +646,39 @@ function PlayerRailTabPanel({
     );
   }
   return (
-    <div className="player-queue__body">
-      {currentTrack ? (
-        <section className="player-queue__section" aria-label="Now playing">
-          <h3 className="player-queue__heading">Now playing</h3>
-          <div className="player-queue__now">
-            <QueueArt src={currentTrack.artwork} />
-            <span className="player-queue__copy">
-              <span className="player-queue__name">
-                <PlayerOriginLink className="global-player__link">
-                  {currentTrack.title}
-                </PlayerOriginLink>
+    <>
+      <div className="player-queue__body">
+        {currentTrack ? (
+          <section className="player-queue__section" aria-label="Now playing">
+            <h3 className="player-queue__heading">Now playing</h3>
+            <div className="player-queue__now">
+              <QueueArt src={currentTrack.artwork} />
+              <span className="player-queue__copy">
+                <span className="player-queue__name">
+                  <PlayerOriginLink className="global-player__link">
+                    {currentTrack.title}
+                  </PlayerOriginLink>
+                </span>
+                {currentTrack.artist ? (
+                  <span className="player-queue__artist">{currentTrack.artist}</span>
+                ) : null}
               </span>
-              {currentTrack.artist ? (
-                <span className="player-queue__artist">{currentTrack.artist}</span>
-              ) : null}
-            </span>
-          </div>
-          {playingFrom ? (
-            <p className="player-queue__source">
-              Playing from{" "}
-              <PlayerOriginLink className="global-player__link">{playingFrom}</PlayerOriginLink>
-            </p>
-          ) : null}
-        </section>
+            </div>
+            {playingFrom ? (
+              <p className="player-queue__source">
+                Playing from{" "}
+                <PlayerOriginLink className="global-player__link">{playingFrom}</PlayerOriginLink>
+              </p>
+            ) : null}
+          </section>
+        ) : null}
+        <UpNextQueue />
+      </div>
+      {currentTrack ? (
+        <div className="player-queue__footer">
+          <StopQueueButton />
+        </div>
       ) : null}
-      <UpNextQueue />
-    </div>
+    </>
   );
 }

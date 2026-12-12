@@ -40,14 +40,13 @@ import {
   VolumeX,
 } from "./icons";
 import { useAudioConnect, useAudioQueue, useAudioVolume } from "../contexts/audioQueueContext";
-import { useToast } from "../contexts/ToastContext.tsx";
 import { useAuth } from "../contexts/AuthContext.tsx";
 import { useLounge } from "../contexts/LoungeContext.tsx";
 import { usePlayerFavorite } from "../hooks/usePlayerFavorite.ts";
 import Tooltip from "./Tooltip";
 import TooltipButton from "./TooltipButton";
 import { groupMenuItems, LibraryItemMenu, type LibraryMenuItem } from "./LibraryItemMenu";
-import { UpNextQueue, type PlayerRailState } from "./PlayerQueue";
+import { UpNextQueue, useStopQueue, type PlayerRailState } from "./PlayerQueue";
 import PlayerLyrics from "./PlayerLyrics";
 import PlayerFriends, { FriendsDialog } from "./PlayerFriends";
 import PlayerInfoDialog, { type PlayerInfoState } from "./PlayerInfoDialog";
@@ -1168,7 +1167,7 @@ function DesktopPlayerControls({
   repeatMode,
   favorite,
   savePayload,
-  onStop,
+  rail,
   onToggleShuffle,
   onPlayPrevious,
   onTogglePlayPause,
@@ -1183,24 +1182,22 @@ function DesktopPlayerControls({
   repeatMode: "off" | "one" | "all";
   favorite: PlayerFavoriteState;
   savePayload: SavePayload;
-  onStop: () => void;
+  rail: PlayerRailState;
   onToggleShuffle: () => void;
   onPlayPrevious: () => void;
   onTogglePlayPause: () => void;
   onPlayNext: () => void;
   onToggleRepeat: () => void;
 }) {
+  const queueShown = rail.open && rail.view === "queue";
   const playPauseLabel = isPlaying || isStarting ? "Pause" : "Play";
   return (
     <div className="global-player__controls">
-      <TooltipButton
-        tooltipPlacement="top"
-        label="Stop and clear queue"
-        onClick={onStop}
-        className="btn btn-secondary btn-sm btn-icon global-player__control global-player__stop"
-      >
-        <Stop className="artist-icon-sm" />
-      </TooltipButton>
+      <DesktopPlayerSaveOrFavorite
+        isPreview={isPreview}
+        savePayload={savePayload}
+        favorite={favorite}
+      />
       <TooltipButton
         tooltipPlacement="top"
         label={isShuffleEnabled ? "Disable shuffle" : "Enable shuffle"}
@@ -1252,11 +1249,16 @@ function DesktopPlayerControls({
           <Repeat className="artist-icon-sm" />
         )}
       </TooltipButton>
-      <DesktopPlayerSaveOrFavorite
-        isPreview={isPreview}
-        savePayload={savePayload}
-        favorite={favorite}
-      />
+      <TooltipButton
+        tooltipPlacement="top"
+        label={queueShown ? "Hide queue" : "Show queue"}
+        aria-pressed={queueShown}
+        aria-controls={rail.id}
+        onClick={() => (queueShown ? rail.setOpen(false) : rail.show("queue"))}
+        className={`btn btn-secondary btn-sm btn-icon global-player__control global-player__queue${queueShown ? " is-active" : ""}`}
+      >
+        <List className="artist-icon-sm" />
+      </TooltipButton>
     </div>
   );
 }
@@ -1278,7 +1280,7 @@ function DesktopPlayerBar({
   playerMenuItems,
   artworkNode,
   onMinimize,
-  onStop,
+  rail,
   onToggleShuffle,
   onPlayPrevious,
   onTogglePlayPause,
@@ -1302,7 +1304,7 @@ function DesktopPlayerBar({
   playerMenuItems: LibraryMenuItem[];
   artworkNode: ReactNode;
   onMinimize: () => void;
-  onStop: () => void;
+  rail: PlayerRailState;
   onToggleShuffle: () => void;
   onPlayPrevious: () => void;
   onTogglePlayPause: () => void;
@@ -1333,7 +1335,7 @@ function DesktopPlayerBar({
           repeatMode={repeatMode}
           favorite={favorite}
           savePayload={savePayload}
-          onStop={onStop}
+          rail={rail}
           onToggleShuffle={onToggleShuffle}
           onPlayPrevious={onPlayPrevious}
           onTogglePlayPause={onTogglePlayPause}
@@ -1591,7 +1593,6 @@ function GlobalPlayerBar({ minimized, onMinimizedChange, rail }: GlobalPlayerBar
   const sharePlain = useShareAction();
   const shareLibrary = useLibraryShareAction();
   const startRadio = useStartRadio();
-  const { addToast } = useToast();
   const favorite = usePlayerFavorite(isActive ? currentTrack : null);
   const { hasPermission } = useAuth();
   const { lounge, startLounge } = useLounge();
@@ -1636,13 +1637,7 @@ function GlobalPlayerBar({ minimized, onMinimizedChange, rail }: GlobalPlayerBar
 
   useNowPlayingTitle(resolveNowPlayingTitle(isActive, currentTrack, isPlaying, isStarting));
 
-  const stop = () => {
-    const undo = audio.clearQueue();
-    addToast(
-      { message: "Queue cleared", action: { label: "Undo", onClick: undo }, duration: 8000 },
-      "success",
-    );
-  };
+  const stop = useStopQueue();
   const minimizedClass = minimized ? " global-player--minimized" : "";
   const openLoungeQueue = () => {
     if (window.matchMedia("(min-width: 768px)").matches) {
@@ -1833,7 +1828,7 @@ function GlobalPlayerBar({ minimized, onMinimizedChange, rail }: GlobalPlayerBar
           />
         }
         onMinimize={() => onMinimizedChange(true)}
-        onStop={stop}
+        rail={rail}
         onToggleShuffle={audio.toggleShuffle}
         onPlayPrevious={audio.playPrevious}
         onTogglePlayPause={audio.togglePlayPause}

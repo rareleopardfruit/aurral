@@ -12259,7 +12259,8 @@ button.playlist-detail__cover {
 }
 
 .global-player__control.global-player__shuffle.is-active,
-.global-player__control.global-player__repeat.is-active {
+.global-player__control.global-player__repeat.is-active,
+.global-player__control.global-player__queue.is-active {
   border-color: transparent;
   background: transparent;
   color: var(--aurral-text);
@@ -12267,7 +12268,8 @@ button.playlist-detail__cover {
 
 @media (hover: hover) and (pointer: fine) {
   .global-player__control.global-player__shuffle.is-active:hover:not(:disabled),
-  .global-player__control.global-player__repeat.is-active:hover:not(:disabled) {
+  .global-player__control.global-player__repeat.is-active:hover:not(:disabled),
+  .global-player__control.global-player__queue.is-active:hover:not(:disabled) {
     border-color: transparent;
     background: transparent;
     color: var(--aurral-text);
@@ -13813,6 +13815,16 @@ button.playlist-detail__cover {
   padding: 0 0.5rem 0.75rem;
 }
 
+.player-queue__footer {
+  flex: none;
+  margin-top: auto;
+  padding: 0.25rem 0.5rem 0.75rem;
+}
+
+.player-queue__footer .btn {
+  width: 100%;
+}
+
 .player-queue__section {
   display: grid;
   gap: 0.25rem;
@@ -13857,6 +13869,10 @@ button.playlist-detail__cover {
   font-size: var(--aurral-font-xl);
   font-weight: 700;
   letter-spacing: var(--aurral-tracking-title);
+}
+
+.player-queue__section-header > .player-queue__heading {
+  text-box: trim-both cap alphabetic;
 }
 
 .player-queue__source,
