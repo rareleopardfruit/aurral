@@ -1168,6 +1168,7 @@ function DesktopPlayerControls({
   repeatMode,
   favorite,
   savePayload,
+  rail,
   onStop,
   onToggleShuffle,
   onPlayPrevious,
@@ -1183,6 +1184,7 @@ function DesktopPlayerControls({
   repeatMode: "off" | "one" | "all";
   favorite: PlayerFavoriteState;
   savePayload: SavePayload;
+  rail: PlayerRailState;
   onStop: () => void;
   onToggleShuffle: () => void;
   onPlayPrevious: () => void;
@@ -1190,35 +1192,38 @@ function DesktopPlayerControls({
   onPlayNext: () => void;
   onToggleRepeat: () => void;
 }) {
+  const queueShown = rail.open && rail.view === "queue";
   const playPauseLabel = isPlaying || isStarting ? "Pause" : "Play";
   return (
     <div className="global-player__controls">
-      <TooltipButton
-        tooltipPlacement="top"
-        label="Stop and clear queue"
-        onClick={onStop}
-        className="btn btn-secondary btn-sm btn-icon global-player__control global-player__stop"
-      >
-        <Stop className="artist-icon-sm" />
-      </TooltipButton>
-      <TooltipButton
-        tooltipPlacement="top"
-        label={isShuffleEnabled ? "Disable shuffle" : "Enable shuffle"}
-        onClick={onToggleShuffle}
-        className={`btn btn-secondary btn-sm btn-icon global-player__control global-player__shuffle${isShuffleEnabled ? " is-active" : ""}`}
-      >
-        <Shuffle className="artist-icon-sm" />
-      </TooltipButton>
-      <TooltipButton
-        tooltipPlacement="top"
-        title={`Previous track (${PLAYER_SHORTCUTS.previous.label})`}
-        aria-label="Previous track"
-        aria-keyshortcuts={PLAYER_SHORTCUTS.previous.keys}
-        onClick={onPlayPrevious}
-        className="btn btn-secondary btn-sm btn-icon global-player__control"
-      >
-        <SkipBack className="artist-icon-sm" />
-      </TooltipButton>
+      <div className="global-player__control-group">
+        <TooltipButton
+          tooltipPlacement="top"
+          label="Stop and clear queue"
+          onClick={onStop}
+          className="btn btn-secondary btn-sm btn-icon global-player__control global-player__stop"
+        >
+          <Stop className="artist-icon-sm" />
+        </TooltipButton>
+        <TooltipButton
+          tooltipPlacement="top"
+          label={isShuffleEnabled ? "Disable shuffle" : "Enable shuffle"}
+          onClick={onToggleShuffle}
+          className={`btn btn-secondary btn-sm btn-icon global-player__control global-player__shuffle${isShuffleEnabled ? " is-active" : ""}`}
+        >
+          <Shuffle className="artist-icon-sm" />
+        </TooltipButton>
+        <TooltipButton
+          tooltipPlacement="top"
+          title={`Previous track (${PLAYER_SHORTCUTS.previous.label})`}
+          aria-label="Previous track"
+          aria-keyshortcuts={PLAYER_SHORTCUTS.previous.keys}
+          onClick={onPlayPrevious}
+          className="btn btn-secondary btn-sm btn-icon global-player__control"
+        >
+          <SkipBack className="artist-icon-sm" />
+        </TooltipButton>
+      </div>
       <TooltipButton
         tooltipPlacement="top"
         title={`${playPauseLabel} (${PLAYER_SHORTCUTS.playPause.label})`}
@@ -1230,33 +1235,45 @@ function DesktopPlayerControls({
       >
         {isPlaying ? <Pause className="artist-icon-sm" /> : <Play className="artist-icon-sm" />}
       </TooltipButton>
-      <TooltipButton
-        tooltipPlacement="top"
-        title={`Next track (${PLAYER_SHORTCUTS.next.label})`}
-        aria-label="Next track"
-        aria-keyshortcuts={PLAYER_SHORTCUTS.next.keys}
-        onClick={onPlayNext}
-        className="btn btn-secondary btn-sm btn-icon global-player__control"
-      >
-        <SkipForward className="artist-icon-sm" />
-      </TooltipButton>
-      <TooltipButton
-        tooltipPlacement="top"
-        label={REPEAT_LABELS[repeatMode]}
-        onClick={onToggleRepeat}
-        className={`btn btn-secondary btn-sm btn-icon global-player__control global-player__repeat${repeatMode !== "off" ? " is-active" : ""}`}
-      >
-        {repeatMode === "one" ? (
-          <Repeat1 className="artist-icon-sm" />
-        ) : (
-          <Repeat className="artist-icon-sm" />
-        )}
-      </TooltipButton>
-      <DesktopPlayerSaveOrFavorite
-        isPreview={isPreview}
-        savePayload={savePayload}
-        favorite={favorite}
-      />
+      <div className="global-player__control-group">
+        <TooltipButton
+          tooltipPlacement="top"
+          title={`Next track (${PLAYER_SHORTCUTS.next.label})`}
+          aria-label="Next track"
+          aria-keyshortcuts={PLAYER_SHORTCUTS.next.keys}
+          onClick={onPlayNext}
+          className="btn btn-secondary btn-sm btn-icon global-player__control"
+        >
+          <SkipForward className="artist-icon-sm" />
+        </TooltipButton>
+        <TooltipButton
+          tooltipPlacement="top"
+          label={REPEAT_LABELS[repeatMode]}
+          onClick={onToggleRepeat}
+          className={`btn btn-secondary btn-sm btn-icon global-player__control global-player__repeat${repeatMode !== "off" ? " is-active" : ""}`}
+        >
+          {repeatMode === "one" ? (
+            <Repeat1 className="artist-icon-sm" />
+          ) : (
+            <Repeat className="artist-icon-sm" />
+          )}
+        </TooltipButton>
+        <DesktopPlayerSaveOrFavorite
+          isPreview={isPreview}
+          savePayload={savePayload}
+          favorite={favorite}
+        />
+        <TooltipButton
+          tooltipPlacement="top"
+          label={queueShown ? "Hide queue" : "Show queue"}
+          aria-pressed={queueShown}
+          aria-controls={rail.id}
+          onClick={() => (queueShown ? rail.setOpen(false) : rail.show("queue"))}
+          className={`btn btn-secondary btn-sm btn-icon global-player__control global-player__queue${queueShown ? " is-active" : ""}`}
+        >
+          <List className="artist-icon-sm" />
+        </TooltipButton>
+      </div>
     </div>
   );
 }
@@ -1277,6 +1294,7 @@ function DesktopPlayerBar({
   savePayload,
   playerMenuItems,
   artworkNode,
+  rail,
   onMinimize,
   onStop,
   onToggleShuffle,
@@ -1301,6 +1319,7 @@ function DesktopPlayerBar({
   savePayload: SavePayload;
   playerMenuItems: LibraryMenuItem[];
   artworkNode: ReactNode;
+  rail: PlayerRailState;
   onMinimize: () => void;
   onStop: () => void;
   onToggleShuffle: () => void;
@@ -1333,6 +1352,7 @@ function DesktopPlayerBar({
           repeatMode={repeatMode}
           favorite={favorite}
           savePayload={savePayload}
+          rail={rail}
           onStop={onStop}
           onToggleShuffle={onToggleShuffle}
           onPlayPrevious={onPlayPrevious}
@@ -1832,6 +1852,7 @@ function GlobalPlayerBar({ minimized, onMinimizedChange, rail }: GlobalPlayerBar
             onError={setFailedArtwork}
           />
         }
+        rail={rail}
         onMinimize={() => onMinimizedChange(true)}
         onStop={stop}
         onToggleShuffle={audio.toggleShuffle}
