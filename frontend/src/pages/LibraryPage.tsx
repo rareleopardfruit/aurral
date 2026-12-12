@@ -54,6 +54,7 @@ import {
 import { useAuth } from "../contexts/AuthContext";
 import { SettingsLink } from "../navigation/settingsRoute";
 import { useToast } from "../contexts/ToastContext";
+import { useOptionalAuth } from "../contexts/AuthContext";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { resolveEntityFriend, useConnectedFriendLibraries } from "../hooks/useFriendLibraries.ts";
 import { libraryClient } from "../utils/api/clients/library.ts";
@@ -87,6 +88,8 @@ import {
   libraryTabForSection,
   pageSizeParams,
   libraryViewQueryOptions,
+  readLibrarySort,
+  rememberLibrarySort,
   resolveLibrarySection,
   type LibraryViewLibrary,
 } from "../utils/libraryViewQuery.ts";
@@ -1054,20 +1057,15 @@ function LibraryToolbarSearch({
 function LibraryToolbarSort({
   sortOptions,
   sortMode,
-  defaultSort,
   sortDirection,
   lowerLabel,
-  onUpdateParams,
+  onChangeSort,
 }: {
   sortOptions: SelectOption<string>[];
   sortMode: string;
-  defaultSort: string;
   sortDirection: string;
   lowerLabel: string;
-  onUpdateParams: (
-    changes: Record<string, string | number | null | undefined>,
-    options?: { replace?: boolean },
-  ) => void;
+  onChangeSort: (sort: string, direction: string) => void;
 }) {
   const isAsc = sortDirection === "asc";
   return (
@@ -1076,12 +1074,7 @@ function LibraryToolbarSort({
         <Select
           className=""
           value={sortMode}
-          onChange={(sort) =>
-            onUpdateParams(
-              { sort: sort === defaultSort ? null : sort, page: null },
-              { replace: true },
-            )
-          }
+          onChange={(sort) => onChangeSort(sort, sortDirection)}
           aria-label={"Sort " + lowerLabel}
           options={sortOptions}
         />
@@ -1089,9 +1082,7 @@ function LibraryToolbarSort({
       <span className="native-library-toolbar-divider" aria-hidden="true" />
       <TooltipButton
         className="native-library-icon-button"
-        onClick={() =>
-          onUpdateParams({ dir: isAsc ? "desc" : null, page: null }, { replace: true })
-        }
+        onClick={() => onChangeSort(sortMode, isAsc ? "desc" : "asc")}
         label={isAsc ? "Descending" : "Ascending"}
         aria-label={isAsc ? "Sort descending" : "Sort ascending"}
       >
@@ -1110,13 +1101,13 @@ function LibraryToolbar({
   isSearchVisible,
   sortOptions,
   sortMode,
-  defaultSort,
   sortDirection,
   hasActiveFilters,
   filtersVisible,
   appliedFilters,
   filterButtonRef,
   onChangeQuery,
+  onChangeSort,
   onUpdateParams,
   onToggleFilters,
 }: {
@@ -1128,13 +1119,13 @@ function LibraryToolbar({
   isSearchVisible: boolean;
   sortOptions: SelectOption<string>[];
   sortMode: string;
-  defaultSort: string;
   sortDirection: string;
   hasActiveFilters: boolean;
   filtersVisible: boolean;
   appliedFilters: string[];
   filterButtonRef: React.RefObject<HTMLButtonElement | null>;
   onChangeQuery: (value: string) => void;
+  onChangeSort: (sort: string, direction: string) => void;
   onUpdateParams: (
     changes: Record<string, string | number | null | undefined>,
     options?: { replace?: boolean },
@@ -1151,10 +1142,9 @@ function LibraryToolbar({
         <LibraryToolbarSort
           sortOptions={sortOptions}
           sortMode={sortMode}
-          defaultSort={defaultSort}
           sortDirection={sortDirection}
           lowerLabel={lowerLabel}
-          onUpdateParams={onUpdateParams}
+          onChangeSort={onChangeSort}
         />
       )}
       {section !== "genres" && (
@@ -1416,6 +1406,7 @@ function useLibraryRouteParams(
 ) {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigationType = useNavigationType();
+  const userId = useOptionalAuth()?.user?.id;
   const urlQuery = searchParams.get("q") || "";
   const [query, setQuery] = useState(urlQuery);
   const queryTimerRef = useRef<number | null>(null);
@@ -1432,7 +1423,7 @@ function useLibraryRouteParams(
   const sectionLabel = LIBRARY_VIEWS.find((view) => view.id === section)?.label || "Library";
   const sortOptions = librarySortOptions(section);
   const defaultSort = libraryDefaultSort(section);
-  const listParams = libraryListParams(section, searchParams);
+  const listParams = libraryListParams(section, searchParams, readLibrarySort(userId, section));
   const viewMode = searchParams.get("view") === "list" ? "list" : "grid";
   const normalizedQuery = query.trim() ? urlQuery.trim().toLocaleLowerCase() : "";
 
@@ -1446,6 +1437,17 @@ function useLibraryRouteParams(
       else next.delete(key);
     }
     setSearchParams(next, { replace });
+  };
+  const changeSort = (sort: string, direction: string) => {
+    rememberLibrarySort(userId, section, sort, direction);
+    updateViewParams(
+      {
+        sort: sort === defaultSort ? null : sort,
+        dir: direction === "desc" ? direction : null,
+        page: null,
+      },
+      { replace: true },
+    );
   };
   const updateViewParamsRef = useRef(updateViewParams);
   useEffect(() => {
@@ -1503,7 +1505,7 @@ function useLibraryRouteParams(
     previewQuery,
     sectionLabel,
     sortOptions,
-    defaultSort,
+    changeSort,
     sortMode: listParams.sort,
     sortDirection: listParams.direction,
     pageIndex: listParams.pageIndex,
@@ -2746,13 +2748,13 @@ function LibraryMainHeader({
             isSearchVisible={isSearchVisible}
             sortOptions={route.sortOptions}
             sortMode={route.sortMode}
-            defaultSort={route.defaultSort}
             sortDirection={route.sortDirection}
             hasActiveFilters={hasActiveFilters}
             filtersVisible={filtersVisible}
             appliedFilters={appliedFilters}
             filterButtonRef={route.filterButtonRef}
             onChangeQuery={route.changeQuery}
+            onChangeSort={route.changeSort}
             onUpdateParams={route.updateViewParams}
             onToggleFilters={() => route.setFiltersOpen(!filtersVisible)}
           />
