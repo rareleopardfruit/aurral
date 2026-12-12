@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { handlesOwnKeys, PLAYER_STAGE, SPACE_ACTIVATED } from "../utils/pointerFocus.ts";
 
 export const PLAYER_SHORTCUTS = {
   playPause: { keys: "Space", label: "Space" },
@@ -9,42 +10,6 @@ export const PLAYER_SHORTCUTS = {
   lyrics: { keys: "L", label: "L" },
   fullscreen: { keys: "F", label: "F" },
 };
-
-const PLAYER_STAGE = "[data-player-stage]";
-
-const KEY_HANDLERS = [
-  "input",
-  "textarea",
-  "select",
-  "[contenteditable]:not([contenteditable='false'])",
-  "[role='dialog']",
-  "[role='alertdialog']",
-  "[role='menu']",
-  "[role='menubar']",
-  "[role='listbox']",
-  "[role='combobox']",
-  "[role='slider']",
-  "[role='spinbutton']",
-  "[role='tablist']",
-  "[role='radiogroup']",
-  "[role='grid']",
-  "[role='tree']",
-  "[aria-roledescription='sortable']",
-].join(",");
-
-const SPACE_ACTIVATED = [
-  "button",
-  "a[href]",
-  "summary",
-  "[role='button']",
-  "[role='link']",
-  "[role='checkbox']",
-  "[role='switch']",
-  "[role='tab']",
-  "[role='radio']",
-  "[role='option']",
-  "[role='menuitem']",
-].join(",");
 
 function scrollsSideways(element: Element | null) {
   if (!element || element === document.body || element === document.documentElement) return false;
@@ -61,8 +26,7 @@ const LETTER_SHORTCUTS: Record<string, "mute" | "lyrics" | "fullscreen"> = {
 function isShortcutBlocked(event: KeyboardEvent, target: Element | null) {
   if (event.defaultPrevented || event.isComposing) return true;
   if (event.ctrlKey || event.metaKey || event.altKey) return true;
-  const handler = target?.closest(KEY_HANDLERS);
-  if (handler && !handler.matches(PLAYER_STAGE)) return true;
+  if (handlesOwnKeys(target)) return true;
   return Boolean(document.querySelector(`[aria-modal='true']:not(${PLAYER_STAGE})`));
 }
 
