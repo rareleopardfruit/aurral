@@ -47,8 +47,9 @@ test("the URL and query cache distinguish Library page sizes", async () => {
   );
 });
 
-test("a Library list keeps the user's last sort unless the address names one", async () => {
-  const { libraryListParams } = await import("../../frontend/src/utils/libraryViewQuery.ts");
+test("a Library list keeps the user's last sort and view unless the address names them", async () => {
+  const { libraryListParams, libraryViewMode } =
+    await import("../../frontend/src/utils/libraryViewQuery.ts");
   const sortOf = (search: string, remembered: string | null) => {
     const { sort, direction } = libraryListParams(
       "albums",
@@ -66,4 +67,11 @@ test("a Library list keeps the user's last sort unless the address names one", a
   // Nothing saved, or a sort this section doesn't offer, falls back to the default.
   assert.equal(sortOf("", null), "name:asc");
   assert.equal(sortOf("", "favorited:desc"), "name:desc");
+
+  const viewOf = (search: string, remembered: string | null) =>
+    libraryViewMode(new URLSearchParams(search), remembered);
+  assert.equal(viewOf("", "list"), "list");
+  assert.equal(viewOf("view=list", "grid"), "list");
+  assert.equal(viewOf("", "grid"), "grid");
+  assert.equal(viewOf("", null), "grid");
 });

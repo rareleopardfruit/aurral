@@ -51,11 +51,9 @@ import {
   SkeletonText,
   SkeletonTrackList,
 } from "../components/Skeletons";
-import { useAuth } from "../contexts/AuthContext";
+import { useAuth, useOptionalAuth } from "../contexts/AuthContext";
 import { SettingsLink } from "../navigation/settingsRoute";
 import { useToast } from "../contexts/ToastContext";
-import { useOptionalAuth } from "../contexts/AuthContext";
-import { userToggle } from "../hooks/userToggle.ts";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { resolveEntityFriend, useConnectedFriendLibraries } from "../hooks/useFriendLibraries.ts";
 import { libraryClient } from "../utils/api/clients/library.ts";
@@ -89,8 +87,9 @@ import {
   libraryTabForSection,
   pageSizeParams,
   libraryViewQueryOptions,
-  readLibrarySort,
-  rememberLibrarySort,
+  libraryViewMode,
+  readLibraryChoice,
+  rememberLibraryChoice,
   resolveLibrarySection,
   type LibraryViewLibrary,
 } from "../utils/libraryViewQuery.ts";
@@ -1398,30 +1397,6 @@ function useSyncQueryOnNavigation(
   }, [navigationType, queryTimerRef, searchParams, urlQuery]);
 }
 
-const artistsListView = userToggle("library-artists-list-view", false);
-const albumsListView = userToggle("library-albums-list-view", false);
-
-// The address names the view when it carries one; otherwise the view the user last
-// chose for artists or albums applies.
-function useLibraryViewMode(
-  tab: string | undefined,
-  searchParams: URLSearchParams,
-  updateViewParams: (
-    changes: Record<string, string | null>,
-    options?: { replace?: boolean },
-  ) => void,
-) {
-  const userId = useOptionalAuth()?.user?.id;
-  const listView = tab === "albums" ? albumsListView : artistsListView;
-  const savedList = listView.use() && (tab === "artists" || tab === "albums");
-  const requested = searchParams.get("view") ?? (savedList ? "list" : "grid");
-  const changeView = (mode: "grid" | "list") => {
-    listView.set(userId, mode === "list");
-    updateViewParams({ view: mode === "list" ? mode : null }, { replace: true });
-  };
-  return { viewMode: requested === "list" ? "list" : "grid", changeView };
-}
-
 function useLibraryRouteParams(
   routeSection: string | undefined,
   routeArtistId: string | undefined,
@@ -1445,7 +1420,12 @@ function useLibraryRouteParams(
   const sectionLabel = LIBRARY_VIEWS.find((view) => view.id === section)?.label || "Library";
   const sortOptions = librarySortOptions(section);
   const defaultSort = libraryDefaultSort(section);
-  const listParams = libraryListParams(section, searchParams, readLibrarySort(userId, section));
+  const listParams = libraryListParams(
+    section,
+    searchParams,
+    readLibraryChoice(userId, "sort", section),
+  );
+  const viewMode = libraryViewMode(searchParams, readLibraryChoice(userId, "view", section));
   const normalizedQuery = query.trim() ? urlQuery.trim().toLocaleLowerCase() : "";
 
   const updateViewParams = (
@@ -1460,7 +1440,7 @@ function useLibraryRouteParams(
     setSearchParams(next, { replace });
   };
   const changeSort = (sort: string, direction: string) => {
-    rememberLibrarySort(userId, section, sort, direction);
+    rememberLibraryChoice(userId, "sort", section, `${sort}:${direction}`);
     updateViewParams(
       {
         sort: sort === defaultSort ? null : sort,
@@ -1470,7 +1450,10 @@ function useLibraryRouteParams(
       { replace: true },
     );
   };
-  const { viewMode, changeView } = useLibraryViewMode(tab, searchParams, updateViewParams);
+  const changeView = (mode: "grid" | "list") => {
+    rememberLibraryChoice(userId, "view", section, mode);
+    updateViewParams({ view: mode === "list" ? mode : null }, { replace: true });
+  };
   const updateViewParamsRef = useRef(updateViewParams);
   useEffect(() => {
     updateViewParamsRef.current = updateViewParams;
@@ -1528,6 +1511,7 @@ function useLibraryRouteParams(
     sectionLabel,
     sortOptions,
     changeSort,
+    changeView,
     sortMode: listParams.sort,
     sortDirection: listParams.direction,
     pageIndex: listParams.pageIndex,
@@ -1536,7 +1520,6 @@ function useLibraryRouteParams(
     selectedStatus: listParams.status,
     viewMode,
     normalizedQuery,
-    changeView,
     updateViewParams,
     updateViewParamsRef,
     changeQuery,

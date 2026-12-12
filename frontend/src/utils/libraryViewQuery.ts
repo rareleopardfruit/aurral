@@ -57,27 +57,40 @@ export const librarySortOptions = (section: LibraryViewId) => LIBRARY_SORT_OPTIO
 export const libraryDefaultSort = (section: LibraryViewId) =>
   librarySortOptions(section)[0]?.value ?? "name";
 
-const librarySortKey = (userId: number | null | undefined, section: LibraryViewId) =>
-  serverScoped(`library-sort:${section}:${userId ?? "anonymous"}`);
+type LibraryChoice = "sort" | "view";
 
-export function readLibrarySort(userId: number | null | undefined, section: LibraryViewId) {
+const libraryChoiceKey = (
+  userId: number | null | undefined,
+  choice: LibraryChoice,
+  section: LibraryViewId,
+) => serverScoped(`library-${choice}:${section}:${userId ?? "anonymous"}`);
+
+export function readLibraryChoice(
+  userId: number | null | undefined,
+  choice: LibraryChoice,
+  section: LibraryViewId,
+) {
   try {
-    return window.localStorage.getItem(librarySortKey(userId, section));
+    return window.localStorage.getItem(libraryChoiceKey(userId, choice, section));
   } catch {
     return null;
   }
 }
 
-export function rememberLibrarySort(
+export function rememberLibraryChoice(
   userId: number | null | undefined,
+  choice: LibraryChoice,
   section: LibraryViewId,
-  sort: string,
-  direction: string,
+  value: string,
 ) {
   try {
-    window.localStorage.setItem(librarySortKey(userId, section), `${sort}:${direction}`);
+    window.localStorage.setItem(libraryChoiceKey(userId, choice, section), value);
   } catch {}
 }
+
+// The address names the view when it carries one; otherwise the view the user last chose applies.
+export const libraryViewMode = (searchParams: URLSearchParams, rememberedView: string | null) =>
+  (searchParams.get("view") ?? rememberedView) === "list" ? "list" : "grid";
 
 export const LIBRARY_STATUS_LABELS = {
   monitored: "Monitored",
