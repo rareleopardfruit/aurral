@@ -68,10 +68,14 @@ export function useStopQueue() {
 function StopQueueButton() {
   const stop = useStopQueue();
   return (
-    <button type="button" className="btn btn-ghost-danger btn-xs" onClick={stop}>
+    <TooltipButton
+      label="Stop and clear queue"
+      className="btn btn-ghost-danger btn-xs"
+      onClick={stop}
+    >
       <Stop aria-hidden="true" />
-      Stop and clear queue
-    </button>
+      Stop and clear
+    </TooltipButton>
   );
 }
 
@@ -410,8 +414,20 @@ function SaveQueueButton({ tracks }: { tracks: QueueTrack[] }) {
   );
 }
 
-function AutoplayRow({ headingId }: { headingId?: string }) {
+function AutoplayToggle({ id }: { id: string }) {
   const { autoplayEnabled, setAutoplayEnabled } = useAudioQueue();
+  return (
+    <PillToggle
+      id={id}
+      className="player-queue__autoplay-toggle"
+      checked={autoplayEnabled}
+      onChange={(event) => setAutoplayEnabled(event.target.checked)}
+      aria-label="Autoplay similar music when the queue ends"
+    />
+  );
+}
+
+function AutoplayRow({ headingId }: { headingId: string }) {
   const toggleId = useId();
   return (
     <div className="player-queue__section-header player-queue__autoplay-row">
@@ -420,13 +436,7 @@ function AutoplayRow({ headingId }: { headingId?: string }) {
           Autoplay
         </label>
       </h3>
-      <PillToggle
-        id={toggleId}
-        className="player-queue__autoplay-toggle"
-        checked={autoplayEnabled}
-        onChange={(event) => setAutoplayEnabled(event.target.checked)}
-        aria-label="Autoplay similar music when the queue ends"
-      />
+      <AutoplayToggle id={toggleId} />
     </div>
   );
 }
@@ -496,13 +506,7 @@ function UpNextList({ upNext }: { upNext: UpNext }) {
   );
 }
 
-export function UpNextQueue({
-  className = "",
-  autoplayToggle = true,
-}: {
-  className?: string;
-  autoplayToggle?: boolean;
-}) {
+export function UpNextQueue({ className = "" }: { className?: string }) {
   const { lounge, role } = useLounge();
   const upNext = useUpNext();
   const headingId = useId();
@@ -531,7 +535,7 @@ export function UpNextQueue({
       </section>
       <AutoplaySection
         entries={upNext.autoplayed}
-        withToggle={autoplayToggle}
+        withToggle
         onReorder={upNext.reorderAutoplayed}
       />
     </div>
@@ -573,12 +577,18 @@ function AutoplaySection({
 
 function QueueFooter({ showStop }: { showStop: boolean }) {
   const { role } = useLounge();
+  const toggleId = useId();
   const showAutoplay = role !== "listener";
   if (!showAutoplay && !showStop) return null;
   return (
     <div className="player-queue__footer">
-      {showAutoplay ? <AutoplayRow /> : null}
       {showStop ? <StopQueueButton /> : null}
+      {showAutoplay ? (
+        <div className="player-queue__footer-autoplay">
+          <label htmlFor={toggleId}>Autoplay</label>
+          <AutoplayToggle id={toggleId} />
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -709,6 +719,39 @@ function PlayerRailTabPanel({
   return <QueueTab currentTrack={currentTrack} playingFrom={playingFrom} />;
 }
 
+function NowPlayingSection({
+  currentTrack,
+  playingFrom,
+}: {
+  currentTrack: NonNullable<ReturnType<typeof useAudioQueue>["currentTrack"]>;
+  playingFrom?: string | null;
+}) {
+  return (
+    <section className="player-queue__section" aria-label="Now playing">
+      <h3 className="player-queue__heading">Now playing</h3>
+      <div className="player-queue__now">
+        <QueueArt src={currentTrack.artwork} />
+        <span className="player-queue__copy">
+          <span className="player-queue__name">
+            <PlayerOriginLink className="global-player__link">
+              {currentTrack.title}
+            </PlayerOriginLink>
+          </span>
+          {currentTrack.artist ? (
+            <span className="player-queue__artist">{currentTrack.artist}</span>
+          ) : null}
+        </span>
+      </div>
+      {playingFrom ? (
+        <p className="player-queue__source">
+          Playing from{" "}
+          <PlayerOriginLink className="global-player__link">{playingFrom}</PlayerOriginLink>
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
 function QueueTab({
   currentTrack,
   playingFrom,
@@ -716,44 +759,38 @@ function QueueTab({
   currentTrack: ReturnType<typeof useAudioQueue>["currentTrack"];
   playingFrom?: string | null;
 }) {
-  const { lounge } = useLounge();
+  const { lounge, role } = useLounge();
   const upNext = useUpNext();
   const headingId = useId();
-  const pinUpNext = !lounge;
+  const listening = role === "listener";
 
   return (
     <>
-      {currentTrack || pinUpNext ? (
-        <div className="player-queue__pinned">
-          {currentTrack ? (
-            <section className="player-queue__section" aria-label="Now playing">
-              <h3 className="player-queue__heading">Now playing</h3>
-              <div className="player-queue__now">
-                <QueueArt src={currentTrack.artwork} />
-                <span className="player-queue__copy">
-                  <span className="player-queue__name">
-                    <PlayerOriginLink className="global-player__link">
-                      {currentTrack.title}
-                    </PlayerOriginLink>
-                  </span>
-                  {currentTrack.artist ? (
-                    <span className="player-queue__artist">{currentTrack.artist}</span>
-                  ) : null}
-                </span>
-              </div>
-              {playingFrom ? (
-                <p className="player-queue__source">
-                  Playing from{" "}
-                  <PlayerOriginLink className="global-player__link">{playingFrom}</PlayerOriginLink>
-                </p>
-              ) : null}
-            </section>
-          ) : null}
-          {pinUpNext ? <UpNextHeader headingId={headingId} upNext={upNext} /> : null}
-        </div>
-      ) : null}
+      <div className="player-queue__pinned">
+        {currentTrack ? (
+          <NowPlayingSection currentTrack={currentTrack} playingFrom={playingFrom} />
+        ) : null}
+        {lounge ? (
+          <Suspense fallback={null}>
+            <LoungeQueuePanelHeader />
+          </Suspense>
+        ) : null}
+        {listening ? (
+          <div className="player-queue__section-header">
+            <h3 id={headingId} className="player-queue__heading">
+              Up next
+            </h3>
+          </div>
+        ) : (
+          <UpNextHeader headingId={headingId} upNext={upNext} />
+        )}
+      </div>
       <div className="player-queue__body">
-        {pinUpNext ? (
+        {listening ? (
+          <Suspense fallback={null}>
+            <LoungeListenerQueueList headingId={headingId} />
+          </Suspense>
+        ) : (
           <div className="player-queue__upcoming">
             <section className="player-queue__section" aria-labelledby={headingId}>
               <UpNextList upNext={upNext} />
@@ -764,8 +801,6 @@ function QueueTab({
               onReorder={upNext.reorderAutoplayed}
             />
           </div>
-        ) : (
-          <UpNextQueue autoplayToggle={false} />
         )}
       </div>
       <QueueFooter showStop={Boolean(currentTrack)} />
