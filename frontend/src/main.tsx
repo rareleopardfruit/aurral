@@ -6,7 +6,6 @@ import "@fontsource-variable/mona-sans";
 import "./index.css";
 import { reportClientError, startErrorReporting } from "./utils/errorReporting.ts";
 import { getBootstrapStatus } from "./utils/appHealth.ts";
-import { releaseFocusAfterPointer } from "./utils/pointerFocus.ts";
 import { getAppRoutePath } from "./utils/basePath.ts";
 import { getBrowserStorage } from "./utils/browserCapabilities.ts";
 import { prefetchRoute, prefetchRouteModule } from "./navigation/routePrefetch.ts";
@@ -49,7 +48,6 @@ if (!window.location.pathname.endsWith("/oauth.html")) {
     window.location.reload();
   });
   startErrorReporting();
-  releaseFocusAfterPointer();
   const routePath = getAppRoutePath();
   const rawSource = (new URLSearchParams(window.location.search).get("source") || "").trim();
   const bootSource = rawSource === "local" || rawSource.startsWith("friend:") ? rawSource : "";
