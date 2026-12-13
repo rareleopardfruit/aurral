@@ -13,7 +13,7 @@ import {
   Users,
 } from "../../components/icons";
 
-export const SETTINGS_SECTIONS = [
+const SETTINGS_SECTIONS = [
   { id: "profile", label: "Profile", icon: User, group: "account" },
   { id: "listening", label: "Listening", icon: Headphones, group: "account" },
   { id: "appearance", label: "Appearance", icon: Monitor, group: "account" },
@@ -200,13 +200,10 @@ const SETTINGS_SEARCH: Record<SettingsSectionId, Record<string, SettingsSearchEn
     "Default permissions": { item: "defaults", keywords: "new users permissions SSO register" },
   },
   notifications: {
-    Inbox: "upcoming releases shows artist news recommended discoveries",
-    Sources: "discovery concerts events RSS articles feeds",
     Ticketmaster: {
       item: "ticketmaster",
       keywords: "local shows concerts events consumer key radius discovery",
     },
-    News: { item: "news", keywords: "RSS articles feeds discovery" },
     Webhooks: "HTTP callbacks headers body events Gotify push ntfy Discord",
   },
   plugins: {

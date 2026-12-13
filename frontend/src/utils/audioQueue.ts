@@ -1,3 +1,4 @@
+import type { BrowseProvider } from "../../../lib/browsePlaylists.ts";
 import type { InferRequestType } from "hono/client";
 import {
   buildAuthenticatedApiUrl,
@@ -6,6 +7,7 @@ import {
 } from "./api/core.ts";
 import type { libraryRadioClient } from "./api/clients/libraryRadio.ts";
 import type { libraryTracksClient } from "./api/clients/libraryTracks.ts";
+import { isPlaylistPreview, type PlaylistTrackStatus } from "./trackAvailability.ts";
 import type { LibraryTrack } from "./libraryPageData.ts";
 import { shuffle } from "../../../lib/shuffle.ts";
 import type { buildStaticPlaylistTrackPayload } from "./staticPlaylists.ts";
@@ -17,7 +19,7 @@ export type RadioSeed = Omit<
   "exclude" | "limit"
 >;
 
-export type LibraryQueueFilter = Omit<
+type LibraryQueueFilter = Omit<
   InferRequestType<typeof libraryTracksClient.tracks.queue.$post>["json"],
   "exclude" | "limit" | "offset" | "shuffle"
 >;
@@ -207,7 +209,14 @@ export function normalizeQueueTrack(track: QueueTrackInput, overrides: QueueTrac
   };
 }
 
-type QueueTrack = ReturnType<typeof normalizeQueueTrack>;
+export type QueueTrack = ReturnType<typeof normalizeQueueTrack>;
+
+export function playbackSubtitle(
+  track: QueueTrack | null,
+  ...parts: (string | null | undefined)[]
+) {
+  return [track?.isPreview ? "Preview" : "", ...parts].filter(Boolean).join(" · ");
+}
 
 export const normalizeStreamQueueTrack = ({
   streamPath,
@@ -221,34 +230,73 @@ export const normalizeStreamQueueTrack = ({
     recordHistory: true,
   });
 
-export function normalizePlaylistQueueTrack(
-  track: QueueTrackInput,
-  overrides: QueueTrackInput = {},
+export type PlaylistOrigin = { provider: BrowseProvider; id: string };
+
+export function playlistPlaybackSource(
+  playlist: { id: string; name: string; provider?: BrowseProvider; recordHistory?: boolean },
+  catalog?: PlaylistOrigin | null,
 ) {
-  return normalizeQueueTrack(
-    {
-      id: track.id,
-      title: track.trackName,
-      artist: track.artistName,
-      album: track.albumName,
-      artwork: track.artworkUrl || track.coverUrl || null,
-      artworkSource: track.customArtworkUrl ? "track" : "album",
-      src: track.streamUrl,
-      finalPath: track.finalPath,
-      streamFormat: track.streamFormat,
-      artistMbid: track.artistMbid,
-      albumMbid: track.albumMbid,
-      trackMbid: track.trackMbid || track.mbid,
-      durationMs: track.durationMs,
-      libraryTrackId: track.libraryTrackId,
-      libraryAlbumId: track.libraryAlbumId,
-      libraryArtistId: track.libraryArtistId,
-      favoriteId: track.favoriteId,
-      recordHistory: track.recordHistory !== false,
-      isPreview: track.isPreview,
-    },
-    overrides,
+  const { id, provider } = catalog ?? playlist;
+  return {
+    type: provider ? provider + "-playlist" : "playlist",
+    id,
+    label: playlist.name,
+    recordHistory: playlist.recordHistory !== false,
+  };
+}
+
+function samePreview(track: QueueTrackInput, current: QueueTrack) {
+  if (track.trackMbid && current.trackMbid) return track.trackMbid === current.trackMbid;
+  return (
+    current.artist !== "" &&
+    (track.artist ?? track.artistName) === current.artist &&
+    (track.title ?? track.trackName) === current.title &&
+    (track.album ?? track.albumName ?? "") === current.album
   );
+}
+
+export function findPlaybackTrack<T extends QueueTrackInput & { status?: PlaylistTrackStatus }>(
+  tracks: readonly T[],
+  current: QueueTrack | null,
+) {
+  if (!current) return;
+  const exact = tracks.find((track) => String(track.id) === current.id);
+  if (exact) return isPlaylistPreview(exact) === current.isPreview ? exact : undefined;
+  if (current.isPreview)
+    return tracks.find((track) => isPlaylistPreview(track) && samePreview(track, current));
+  if (current.libraryTrackId == null) return;
+  const libraryId = String(current.libraryTrackId);
+  return tracks.find(
+    (track) => !isPlaylistPreview(track) && String(track.libraryTrackId) === libraryId,
+  );
+}
+
+export function normalizePlaylistQueueTrack(
+  track: QueueTrackInput & { status?: PlaylistTrackStatus },
+  { recordHistory = track.recordHistory !== false } = {},
+) {
+  const isPreview = isPlaylistPreview(track);
+  return normalizeQueueTrack({
+    id: track.id,
+    title: track.trackName,
+    artist: track.artistName,
+    album: track.albumName,
+    artwork: track.artworkUrl || track.coverUrl || null,
+    artworkSource: track.customArtworkUrl ? "track" : "album",
+    src: track.streamUrl,
+    finalPath: track.finalPath,
+    streamFormat: track.status === "saved" ? "mp3" : track.streamFormat,
+    artistMbid: track.artistMbid,
+    albumMbid: track.albumMbid,
+    trackMbid: track.trackMbid || track.mbid,
+    durationMs: track.durationMs,
+    libraryTrackId: track.libraryTrackId,
+    libraryAlbumId: track.libraryAlbumId,
+    libraryArtistId: track.libraryArtistId,
+    favoriteId: track.favoriteId,
+    recordHistory: recordHistory && !isPreview,
+    isPreview,
+  });
 }
 
 export function normalizePreviewTrack(
@@ -305,6 +353,7 @@ export const isAutoplayEntry = (entry: Pick<QueueEntry, "queueSource">) =>
   entry.queueSource?.type === AUTOPLAY_SOURCE.type;
 
 export type QueueState = {
+  preview: { track: QueueEntry; position: number; playing: boolean } | null;
   queue: QueueEntry[];
   currentIndex: number;
   source: QueueSource | null;
@@ -325,6 +374,8 @@ export type ArtworkTarget = {
 };
 
 export type QueueAction =
+  | { type: "PREVIEW"; track: QueueTrack; position: number; playing: boolean }
+  | { type: "END_PREVIEW" }
   | {
       type: "PLAY_QUEUE";
       tracks: QueueTrack[];
@@ -443,7 +494,9 @@ function upcomingPositions(
   return positions;
 }
 
-export function getUpcomingTracks(state: QueueState) {
+export function getUpcomingTracks(
+  state: Pick<QueueState, "queue" | "currentIndex" | "playbackOrder" | "repeatMode">,
+) {
   return upcomingPositions(state).flatMap((index) => {
     const track = entryAt(state, index);
     return track ? [{ index, track }] : [];
@@ -493,6 +546,7 @@ function playAt(
   return {
     ...state,
     currentIndex: index,
+    preview: null,
     autoplay,
     error: null,
     queueRevision: state.queueRevision + 1,
@@ -512,6 +566,7 @@ function shuffleFrom(state: QueueState, enabled: boolean): QueueState {
 }
 
 export const initialQueueState: QueueState = {
+  preview: null,
   queue: [],
   currentIndex: -1,
   source: null,
@@ -818,6 +873,17 @@ type QueueActionHandlers = {
 };
 
 const QUEUE_ACTION_HANDLERS: QueueActionHandlers = {
+  PREVIEW: (state, action) => ({
+    ...state,
+    preview: {
+      track: { ...action.track, entryId: `preview-${state.nextEntryId}`, queueSource: null },
+      position: state.preview?.position ?? action.position,
+      playing: state.preview?.playing ?? action.playing,
+    },
+    nextEntryId: state.nextEntryId + 1,
+  }),
+  END_PREVIEW: (state) =>
+    state.preview ? { ...state, autoplay: state.preview.playing, preview: null } : state,
   PLAY_QUEUE: reducePlayQueue,
   SET_ALBUM_ARTWORK: reduceSetAlbumArtwork,
   UPDATE_ARTWORK: reduceUpdateArtwork,

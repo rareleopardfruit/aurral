@@ -10,13 +10,17 @@ import {
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { parseResponse } from "hono/client";
-import { Link, useNavigate, useNavigationType, useParams, useSearchParams } from "react-router";
+import {
+  Link,
+  useNavigationType,
+  useParams,
+  useSearchParams,
+  type NavigateOptions,
+} from "react-router";
 import {
   ArrowDownAZ,
   ArrowUpZA,
-  Fingerprint,
   Grid3X3,
-  Info,
   List,
   ListFilter,
   MoreVertical,
@@ -26,26 +30,21 @@ import {
   ScanSearch,
   Search,
   Shuffle,
-  SlidersHorizontal,
   Sparkles,
-  Trash2,
   X,
 } from "../components/icons";
 
 import { DotLoader } from "../components/DotLoader";
 import { FriendDot, FriendSourceDot } from "../components/FriendSourceDot";
-import {
-  groupMenuItems,
-  LibraryItemMenu,
-  type LibraryMenuItem,
-} from "../components/LibraryItemMenu";
+import { LibraryItemMenu, type LibraryMenuItem } from "../components/LibraryItemMenu";
 import { Select, type SelectOption } from "../components/Select";
 import TooltipButton from "../components/TooltipButton";
-import { FavoriteButton } from "../components/FavoriteButton";
+import { LibraryArtistCard } from "./library/LibraryCards";
+
 import RouteLink from "../components/RouteLink";
 import {
-  SkeletonLibraryArtist,
   SkeletonLibraryGrid,
+  SkeletonRail,
   SkeletonShape,
   SkeletonStatus,
   SkeletonText,
@@ -57,27 +56,17 @@ import { useToast } from "../contexts/ToastContext";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { resolveEntityFriend, useConnectedFriendLibraries } from "../hooks/useFriendLibraries.ts";
 import { libraryClient } from "../utils/api/clients/library.ts";
-import {
-  clearLibraryPageCache,
-  getLibraryPage,
-  getDownloadStatus,
-  invalidateLibraryViews,
-} from "../utils/api/endpoints/library.ts";
+import { clearLibraryPageCache } from "../utils/api/endpoints/library.ts";
 import { asApiError } from "../utils/api/core.ts";
 import {
   type LibraryAlbum,
   type LibraryArtist,
-  type LibraryTrack,
-  albumCardMeta,
-  favoriteId,
   firstAvailableFile,
 } from "../utils/libraryPageData.ts";
-import { describeAlbumStatus, shouldPollAlbumStatuses } from "../utils/albumStatus.ts";
-import { useArtistMonitoring } from "../components/ArtistMonitoringButtons";
+
 import { LIBRARY_VIEWS } from "../navigation/libraryNavConfig";
 import {
   HOME_ALBUM_RAILS,
-  LIBRARY_PAGE_SIZE,
   LIBRARY_PAGE_SIZES,
   LIBRARY_STATUS_LABELS,
   LIBRARY_STATUS_OPTIONS,
@@ -93,35 +82,22 @@ import {
   resolveLibrarySection,
   type LibraryViewLibrary,
 } from "../utils/libraryViewQuery.ts";
-import type { ArtistMatchResult } from "./library/MatchModal";
+
 import { DiscoverRail } from "../components/DiscoverRail";
-import { LibraryHomeMixes } from "./library/LibraryHomeMixes";
+import { DiscoverMixes } from "./DiscoverMixes";
 import { LibraryHomePlaylists } from "./library/LibraryHomePlaylists";
-import { useResponsiveReleaseLimit } from "./ArtistDetails/hooks/useResponsiveReleaseLimit";
-import { queryKeys } from "../queryClient.ts";
-import Tooltip from "../components/Tooltip";
+
 import type { LibraryQueueSpec } from "../utils/audioQueue.ts";
 import { LIBRARY_SOURCE, useLibraryActions } from "./library/useLibraryActions.tsx";
-import type { AlbumCardOptions } from "./library/LibraryArtistDetail.tsx";
+import { useLibraryCards } from "./library/useLibraryCards.tsx";
 
 const Pagination = lazy(() => import("../components/Pagination"));
 const TrackList = lazy(() =>
   import("../components/TrackList").then((module) => ({ default: module.TrackList })),
 );
-const ArtistMatchModal = lazy(() =>
-  import("./library/MatchModal").then((module) => ({ default: module.ArtistMatchModal })),
-);
-const LibraryArtistDetail = lazy(() =>
-  import("./library/LibraryArtistDetail.tsx").then((module) => ({
-    default: module.LibraryArtistDetail,
-  })),
-);
 import {
   type LibraryPageTrack,
-  type LibraryRemoval,
-  Cover,
   EmptyState,
-  hasMbid,
   text,
   useFriendLibrariesRefresh,
   useLibraryViewData,
@@ -167,19 +143,8 @@ const hasGenre = (genre: string, ...entities: (GenreSource | null | undefined)[]
 
 const QUERY_DEBOUNCE_MS = 250;
 
-const canRemoveLibraryArtist = (artist: LibraryArtist) =>
-  Boolean(artist.mbid) || artist.sources.some((source) => source === "aurral") === true;
-
 const artistAlbumTotal = (artist: LibraryArtist) =>
   ("albumCount" in artist ? artist.albumCount : undefined) ?? artist.albumIds.length;
-
-const inPageOrder = <Entity extends { id: string | number }>(
-  items: readonly { id: string | number }[],
-  entities: readonly Entity[],
-) => {
-  const byId = new Map(entities.map((entity) => [String(entity.id), entity]));
-  return items.map((item) => byId.get(String(item.id))).filter((entity) => entity !== undefined);
-};
 
 const entityMatches = (
   entity:
@@ -206,12 +171,6 @@ const entityMatches = (
 
 const ACTIVE_SCAN_STATUSES: (string | undefined)[] = ["queued", "running"];
 
-const ALBUM_CARD_DEFAULTS = {
-  showArtist: true,
-  showType: true,
-  showTotal: true,
-};
-
 function formatRefreshError(requestError: unknown) {
   return (
     getApiErrorText(requestError, "message") ||
@@ -220,20 +179,11 @@ function formatRefreshError(requestError: unknown) {
   );
 }
 
-function formatArtistMbidSavedMessage(previousName: string, result: ArtistMatchResult) {
-  if (result.merged) return `Merged ${previousName} into ${result.name}`;
-  if (result.mbid) return `Matched ${previousName} to ${result.musicbrainzName || "MusicBrainz"}`;
-  return `Removed the match from ${previousName}`;
-}
-
 function resolveLibraryDocumentTitle(
-  isDetail: boolean,
-  artistName: string | null | undefined,
   section: string,
   selectedGenre: string,
   filterArtistName: string | undefined,
 ) {
-  if (isDetail) return artistName || "Library";
   if (section === "albums" && selectedGenre) return selectedGenre;
   return filterArtistName || "Library";
 }
@@ -253,9 +203,6 @@ function LibraryEmptyState({ route, filtered }: { route: LibraryRouteState; filt
   const { hasPermission } = useAuth();
   if (filtered || route.effectiveSource) {
     return <EmptyState title="No matches" message="Try a different search or clear the filter." />;
-  }
-  if (route.section === "favorites") {
-    return <EmptyState title="No favorites" message="Favorite music to find it here." />;
   }
   return (
     <EmptyState
@@ -286,10 +233,9 @@ function computePageData(
     | Awaited<ReturnType<NonNullable<ReturnType<typeof libraryViewQueryOptions>["queryFn"]>>>
     | undefined,
   isPreviewLibrary: boolean,
-  isDetail: boolean,
   section: string,
 ) {
-  if (!queryData || isPreviewLibrary || isDetail || section === "favorites") return null;
+  if (!queryData || isPreviewLibrary) return null;
   if (section === "home") {
     if (queryData.homeData) return { kind: "home", total: queryData.homeData.total };
     const { nextData } = queryData;
@@ -309,36 +255,9 @@ function computePageData(
 
 type ComputedPageData = ReturnType<typeof computePageData>;
 
-function computeFavoritePages(
-  queryData:
-    | Awaited<ReturnType<NonNullable<ReturnType<typeof libraryViewQueryOptions>["queryFn"]>>>
-    | undefined,
-  isPreviewLibrary: boolean,
-  section: string,
-) {
-  if (section !== "favorites" || isPreviewLibrary || !Array.isArray(queryData?.nextData)) {
-    return null;
-  }
-  const [artists, albums, tracks] = queryData.nextData;
-  return {
-    artists: artists?.kind === "artists" ? artists : null,
-    albums: albums?.kind === "albums" ? albums : null,
-    tracks: tracks?.kind === "tracks" ? tracks : null,
-  };
-}
-
-type ComputedFavoritePages = ReturnType<typeof computeFavoritePages>;
-
 type LibraryListStatus = ReturnType<typeof libraryListParams>["status"];
 
-function computeListTotal(
-  favoritePages: ComputedFavoritePages,
-  pageData: ComputedPageData,
-  tab: string | undefined,
-) {
-  if (favoritePages) {
-    return Math.max(...Object.values(favoritePages).map((page) => Number(page?.total) || 0));
-  }
+function computeListTotal(pageData: ComputedPageData, tab: string | undefined) {
   if (pageData && "pageSize" in pageData && pageData.kind === tab && tab !== "genres") {
     return Number(pageData.total) || 0;
   }
@@ -349,7 +268,6 @@ function computeActiveCount({
   section,
   tab,
   pageData,
-  favoriteCount,
   libraryAlbumsCount,
   ownedTracksCount,
   filteredArtistsCount,
@@ -360,7 +278,6 @@ function computeActiveCount({
   section: string;
   tab: string | undefined;
   pageData: ComputedPageData;
-  favoriteCount: number;
   libraryAlbumsCount: number;
   ownedTracksCount: number;
   filteredArtistsCount: number;
@@ -369,7 +286,6 @@ function computeActiveCount({
   sortedGenresCount: number;
 }) {
   if (section === "home") return pageData?.total ?? libraryAlbumsCount + ownedTracksCount;
-  if (section === "favorites") return favoriteCount;
   if (pageData && pageData.kind === tab) return pageData.total;
   const counts: Partial<Record<string, number>> = {
     artists: filteredArtistsCount,
@@ -550,52 +466,6 @@ function computeTracksQueueSpec({
       listPageSize,
       hasMore: tracksPage?.hasMore ?? false,
       zeroEmptyFallback: false,
-    }),
-  };
-}
-
-function computeFavoritesQueueSpec({
-  favoritePages,
-  favoriteTracksCount,
-  pageIndex,
-  listPageSize,
-  effectiveSource,
-  normalizedQuery,
-  selectedGenre,
-  selectedStatus,
-  sortMode,
-  sortDirection,
-}: {
-  favoritePages: ComputedFavoritePages;
-  favoriteTracksCount: number;
-  pageIndex: number;
-  listPageSize: number;
-  effectiveSource: string;
-  normalizedQuery: string;
-  selectedGenre: string;
-  selectedStatus: LibraryListStatus;
-  sortMode: string;
-  sortDirection: string;
-}): LibraryQueueSpec {
-  const favTracks = favoritePages?.tracks;
-  return {
-    favorite: true,
-    ...buildQueueFilterBase({
-      effectiveSource,
-      normalizedQuery,
-      selectedGenre,
-      selectedStatus,
-      sortMode,
-      sortDirection,
-    }),
-    ...computePagedQueueWindow({
-      loaded: favoriteTracksCount,
-      total: favTracks?.total ?? favoriteTracksCount,
-      pageCount: favTracks?.tracks.length ?? favoriteTracksCount,
-      pageIndex,
-      listPageSize,
-      hasMore: favTracks?.hasMore ?? false,
-      zeroEmptyFallback: true,
     }),
   };
 }
@@ -788,14 +658,10 @@ function LibrarySectionSkeleton({
   section,
   tab,
   viewMode,
-  homeAlbumsGridRef,
-  homeAlbumColumns,
 }: {
   section: string;
   tab: string | undefined;
   viewMode: string;
-  homeAlbumsGridRef: ReturnType<typeof useResponsiveReleaseLimit>[0];
-  homeAlbumColumns: number;
 }) {
   if (section === "home") {
     return (
@@ -808,23 +674,7 @@ function LibrarySectionSkeleton({
             ))}
           </div>
         </section>
-        <section className="native-library-section">
-          <LibrarySectionHeader title={HOME_ALBUM_RAILS[0].title} />
-          <SkeletonLibraryGrid ref={homeAlbumsGridRef} count={homeAlbumColumns} />
-        </section>
-      </div>
-    );
-  }
-  if (section === "favorites") {
-    return (
-      <div className="native-library-favorites">
-        <section className="native-library-section">
-          <LibrarySectionHeader title="Artists" />
-          <SkeletonLibraryGrid
-            kind="artist"
-            className="native-library-grid native-library-grid--artists"
-          />
-        </section>
+        <SkeletonRail kind="album" />
       </div>
     );
   }
@@ -873,43 +723,24 @@ function LibrarySectionSkeleton({
 function LibraryStatusView({
   loading,
   error,
-  isDetail,
   section,
   tab,
   viewMode,
-  homeAlbumsGridRef,
-  homeAlbumColumns,
   refreshing,
   onRefresh,
 }: {
   loading: boolean;
   error: string | null;
-  isDetail: boolean;
   section: string;
   tab: string | undefined;
   viewMode: string;
-  homeAlbumsGridRef: ReturnType<typeof useResponsiveReleaseLimit>[0];
-  homeAlbumColumns: number;
   refreshing: boolean;
   onRefresh: () => void;
 }) {
   if (loading) {
-    if (isDetail) {
-      return (
-        <div className="native-library-content">
-          <SkeletonLibraryArtist label="Loading library" />
-        </div>
-      );
-    }
     return (
       <SkeletonStatus label="Loading library" className="native-library-content">
-        <LibrarySectionSkeleton
-          section={section}
-          tab={tab}
-          viewMode={viewMode}
-          homeAlbumsGridRef={homeAlbumsGridRef}
-          homeAlbumColumns={homeAlbumColumns}
-        />
+        <LibrarySectionSkeleton section={section} tab={tab} viewMode={viewMode} />
       </SkeletonStatus>
     );
   }
@@ -928,44 +759,6 @@ function LibraryStatusView({
         {refreshing ? "Refreshing…" : "Refresh library"}
       </button>
     </div>
-  );
-}
-
-function AlbumCardMetaSummary({
-  meta,
-  showTotal,
-  downloadStatus,
-  cardStatus,
-}: {
-  meta: ReturnType<typeof albumCardMeta>;
-  showTotal: boolean;
-  downloadStatus: string | undefined;
-  cardStatus: ReturnType<typeof describeAlbumStatus> | null;
-}) {
-  const showWarningPartial = meta.partial && downloadStatus !== "unreleased";
-  const detailText =
-    showTotal || meta.partial
-      ? [meta.details, meta.count].filter(Boolean).join(" · ")
-      : meta.details;
-  return (
-    <span className="native-library-card__meta">
-      {cardStatus && (
-        <span className="native-library-card__status" data-tone={cardStatus.tone}>
-          {cardStatus.label + " · "}
-        </span>
-      )}
-      {showWarningPartial ? (
-        <>
-          {meta.details && meta.details + " · "}
-          <span className="native-library-card__status" data-tone="warning">
-            {meta.count}
-            <span className="sr-only"> available</span>
-          </span>
-        </>
-      ) : (
-        detailText
-      )}
-    </span>
   );
 }
 
@@ -1193,7 +986,7 @@ function LibraryHeaderTitleRow({
   pageCount,
   loading,
   libraryPlayable,
-  showLibraryShuffle,
+  showLibraryPlayback,
   shuffleActive,
   showSourceSelect,
   activeSourceValue,
@@ -1211,7 +1004,7 @@ function LibraryHeaderTitleRow({
   pageCount: number;
   loading: boolean;
   libraryPlayable: boolean;
-  showLibraryShuffle: boolean;
+  showLibraryPlayback: boolean;
   shuffleActive: boolean;
   showSourceSelect: boolean;
   activeSourceValue: string;
@@ -1228,23 +1021,25 @@ function LibraryHeaderTitleRow({
   return (
     <div className="native-library-title-row">
       <div className="native-library-title">
-        <TooltipButton
-          className="native-library-title-play"
-          onClick={() => onPlay(false)}
-          disabled={!libraryPlayable}
-          label={"Play " + pageTitle}
-        >
-          <Play aria-hidden="true" />
-        </TooltipButton>
-        {showLibraryShuffle && (
-          <TooltipButton
-            className={`native-library-icon-button${shuffleActive ? " is-active" : ""}`}
-            onClick={() => onPlay(true)}
-            disabled={!libraryPlayable}
-            label={"Shuffle " + pageTitle}
-          >
-            <Shuffle aria-hidden="true" />
-          </TooltipButton>
+        {showLibraryPlayback && (
+          <>
+            <TooltipButton
+              className="native-library-title-play"
+              onClick={() => onPlay(false)}
+              disabled={!libraryPlayable}
+              label={"Play " + pageTitle}
+            >
+              <Play aria-hidden="true" />
+            </TooltipButton>
+            <TooltipButton
+              className={`native-library-icon-button${shuffleActive ? " is-active" : ""}`}
+              onClick={() => onPlay(true)}
+              disabled={!libraryPlayable}
+              label={"Shuffle " + pageTitle}
+            >
+              <Shuffle aria-hidden="true" />
+            </TooltipButton>
+          </>
         )}
         <h1 className="page-title">
           {pageTitle}
@@ -1290,37 +1085,6 @@ function LibraryHeaderTitleRow({
       </div>
     </div>
   );
-}
-
-function buildAlbumLinkState(album: LibraryAlbum, artist: LibraryArtist | null | undefined) {
-  return {
-    artistMbid: artist?.mbid || null,
-    seed: {
-      title: album.title || "",
-      artistName: artist?.name || album.albumArtist || "",
-      coverUrl: album.coverUrl || null,
-    },
-  };
-}
-
-function buildAlbumCardModel(
-  album: LibraryAlbum,
-  artist: LibraryArtist | null | undefined,
-  albumStatus: Record<string, unknown> | undefined,
-) {
-  const downloadState = album.managed ? describeAlbumStatus(albumStatus || {}) : null;
-  // The yellow track count already shows a partial album, so the label would only crowd it out.
-  const cardStatus =
-    downloadState?.status === "complete" || downloadState?.status === "partial"
-      ? null
-      : downloadState;
-  return {
-    downloadState,
-    cardStatus,
-    albumTitle: album.title || "Album",
-    albumLabel: album.title || "album",
-    albumLinkState: buildAlbumLinkState(album, artist),
-  };
 }
 
 function useLibraryFriendSources(
@@ -1397,10 +1161,7 @@ function useSyncQueryOnNavigation(
   }, [navigationType, queryTimerRef, searchParams, urlQuery]);
 }
 
-function useLibraryRouteParams(
-  routeSection: string | undefined,
-  routeArtistId: string | undefined,
-) {
+function useLibraryRouteParams(routeSection: string | undefined) {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigationType = useNavigationType();
   const userId = useOptionalAuth()?.user?.id;
@@ -1412,7 +1173,6 @@ function useLibraryRouteParams(
   const filterButtonRef = useRef<HTMLButtonElement>(null);
 
   const section = resolveLibrarySection(routeSection);
-  const isDetail = Boolean(routeArtistId);
   const tab = libraryTabForSection(section);
   const selectedGenre = searchParams.get("genre") || "";
   const forcePreview = import.meta.env.DEV && searchParams.get("preview") === "1";
@@ -1430,14 +1190,14 @@ function useLibraryRouteParams(
 
   const updateViewParams = (
     changes: Record<string, string | number | null | undefined>,
-    { replace = false }: { replace?: boolean } = {},
+    options?: NavigateOptions,
   ) => {
     const next = new URLSearchParams(searchParams);
     for (const [key, value] of Object.entries(changes)) {
       if (value) next.set(key, String(value));
       else next.delete(key);
     }
-    setSearchParams(next, { replace });
+    setSearchParams(next, options);
   };
   const changeSort = (sort: string, direction: string) => {
     rememberLibraryChoice(userId, "sort", section, `${sort}:${direction}`);
@@ -1447,12 +1207,12 @@ function useLibraryRouteParams(
         dir: direction === "desc" ? direction : null,
         page: null,
       },
-      { replace: true },
+      { replace: true, flushSync: true },
     );
   };
   const changeView = (mode: "grid" | "list") => {
     rememberLibraryChoice(userId, "view", section, mode);
-    updateViewParams({ view: mode === "list" ? mode : null }, { replace: true });
+    updateViewParams({ view: mode === "list" ? mode : null }, { replace: true, flushSync: true });
   };
   const updateViewParamsRef = useRef(updateViewParams);
   useEffect(() => {
@@ -1503,7 +1263,6 @@ function useLibraryRouteParams(
     setFiltersOpen,
     filterButtonRef,
     section,
-    isDetail,
     tab,
     selectedGenre,
     forcePreview,
@@ -1530,13 +1289,12 @@ function useLibraryRouteParams(
 
 type LibraryRouteState = ReturnType<typeof useLibraryRouteParams>;
 
-function useLibraryQueryState(route: LibraryRouteState, routeArtistId: string | undefined) {
+function useLibraryQueryState(route: LibraryRouteState) {
   const libraryQueryOptions = useMemo(
     () =>
       libraryViewQueryOptions({
         preview: route.forcePreview,
         section: route.section,
-        artistId: routeArtistId || null,
         pageIndex: route.pageIndex,
         pageSize: route.listPageSize,
         query: route.normalizedQuery,
@@ -1553,7 +1311,6 @@ function useLibraryQueryState(route: LibraryRouteState, routeArtistId: string | 
       route.normalizedQuery,
       route.pageIndex,
       route.listPageSize,
-      routeArtistId,
       route.section,
       route.selectedArtist,
       route.selectedGenre,
@@ -1580,16 +1337,12 @@ function useLibraryQueryState(route: LibraryRouteState, routeArtistId: string | 
   const loading = !route.forcePreview && libraryQuery.isPending;
   const error = route.forcePreview ? null : getApiErrorMessage(libraryQuery.error, "") || null;
   const pageData = useMemo(
-    () => computePageData(queryData, viewData.isPreviewLibrary, route.isDetail, route.section),
-    [route.isDetail, viewData.isPreviewLibrary, queryData, route.section],
-  );
-  const favoritePages = useMemo(
-    () => computeFavoritePages(queryData, viewData.isPreviewLibrary, route.section),
+    () => computePageData(queryData, viewData.isPreviewLibrary, route.section),
     [viewData.isPreviewLibrary, queryData, route.section],
   );
-  const listTotal = computeListTotal(favoritePages, pageData, route.tab);
+  const listTotal = computeListTotal(pageData, route.tab);
   const lastPage = Math.max(Math.ceil(listTotal / route.listPageSize), 1);
-  const pagesLoaded = Boolean(pageData || favoritePages);
+  const pagesLoaded = Boolean(pageData);
   const { updateViewParamsRef, pageIndex } = route;
 
   useEffect(() => {
@@ -1606,64 +1359,8 @@ function useLibraryQueryState(route: LibraryRouteState, routeArtistId: string | 
     loading,
     error,
     pageData,
-    favoritePages,
     listTotal,
     lastPage,
-  };
-}
-
-function resolveArtistMonitoringMenuItems(
-  libraryArtist: LibraryArtist | null,
-  isPreviewLibrary: boolean,
-  monitoring: ReturnType<typeof useArtistMonitoring>,
-): LibraryMenuItem[] {
-  if (!libraryArtist?.mbid || isPreviewLibrary) return [];
-  const items = monitoring.reason
-    ? [{ id: "monitoring-blocked", label: monitoring.reason, disabled: true }]
-    : monitoring.monitoringItems;
-  return items;
-}
-
-function useLibraryAlbumStatuses(
-  library: LibraryData,
-  isPreviewLibrary: boolean,
-  albumAvailability: ReturnType<typeof useLibraryActions>["albumAvailability"],
-) {
-  const albumStatusIds = useMemo(() => {
-    if (isPreviewLibrary) return [];
-    return library.albums
-      .filter((album) => {
-        if (!album.managed) return false;
-        const { total, available } = albumAvailability(album);
-        return !total || available < total;
-      })
-      .map((album) => String(album.id))
-      .sort();
-  }, [albumAvailability, isPreviewLibrary, library.albums]);
-
-  const albumStatusesQuery = useQuery({
-    queryKey: queryKeys.downloadStatus(albumStatusIds),
-    queryFn: ({ signal }) => getDownloadStatus(albumStatusIds, { signal, bypassCache: true }),
-    enabled: albumStatusIds.length > 0,
-    staleTime: 0,
-    refetchInterval: (query) => (shouldPollAlbumStatuses(query.state.data) ? 4000 : false),
-    refetchIntervalInBackground: false,
-  });
-  return albumStatusesQuery.data || {};
-}
-
-function computeFavoriteTotals(
-  favoritePages: ComputedFavoritePages,
-  artistsCount: number,
-  albumsCount: number,
-  tracksCount: number,
-) {
-  const artists = favoritePages?.artists?.total ?? artistsCount;
-  const albums = favoritePages?.albums?.total ?? albumsCount;
-  const tracks = favoritePages?.tracks?.total ?? tracksCount;
-  return {
-    favoriteTotals: { artists, albums, tracks },
-    favoriteCount: artists + albums + tracks,
   };
 }
 
@@ -1671,24 +1368,18 @@ function useLibraryCollections({
   route,
   queryData,
   library,
-  favoriteIds,
   isPreviewLibrary,
   pageData,
-  favoritePages,
-  routeArtistId,
   actions,
 }: {
   route: LibraryRouteState;
   queryData: ReturnType<typeof useLibraryQueryState>["queryData"];
   library: LibraryData;
-  favoriteIds: Set<string>;
   isPreviewLibrary: boolean;
   pageData: ComputedPageData;
-  favoritePages: ComputedFavoritePages;
-  routeArtistId: string | undefined;
   actions: ReturnType<typeof useLibraryActions>;
 }) {
-  const { getAlbumTracks, getAlbumForTrack, getArtistForAlbum } = actions;
+  const { getAlbumForTrack, getArtistForAlbum } = actions;
   const { selectedGenre, normalizedQuery, sortDirection, section } = route;
 
   const filteredArtists = useMemo(
@@ -1744,42 +1435,10 @@ function useLibraryCollections({
     const items = [...visible].sort((left, right) => left.name.localeCompare(right.name));
     return sortDirection === "asc" ? items : items.reverse();
   }, [genreStats, normalizedQuery, sortDirection]);
-  const favoriteArtists = useMemo(
-    () =>
-      (favoritePages
-        ? inPageOrder(favoritePages.artists?.artists ?? [], library.artists)
-        : library.artists
-      ).filter((artist) => favoriteIds.has(favoriteId("artist", artist))),
-    [favoriteIds, favoritePages, library.artists],
-  );
-  const favoriteAlbums = useMemo(
-    () =>
-      (favoritePages
-        ? inPageOrder(favoritePages.albums?.albums ?? [], library.albums)
-        : library.albums
-      ).filter((album) => favoriteIds.has(favoriteId("album", album))),
-    [favoriteIds, favoritePages, library.albums],
-  );
-  const favoriteTracks = useMemo(
-    () =>
-      (favoritePages
-        ? inPageOrder(favoritePages.tracks?.tracks ?? [], ownedLibraryTracks)
-        : ownedLibraryTracks
-      ).filter((track) => favoriteIds.has(favoriteId("song", track))),
-    [favoriteIds, favoritePages, ownedLibraryTracks],
-  );
   const homeRails = useMemo(
     () => computeHomeRails(section, isPreviewLibrary, library.albums, queryData),
     [isPreviewLibrary, library.albums, queryData, section],
   );
-  const artistTopTracks = useMemo(() => {
-    const page = Array.isArray(queryData?.nextData) && routeArtistId ? queryData.nextData[2] : null;
-    if (page?.kind !== "tracks") return [];
-    const tracksById = new Map(library.tracks.map((track) => [String(track.id), track]));
-    return page.tracks
-      .map((item) => tracksById.get(String(item.id)))
-      .filter((track) => track !== undefined);
-  }, [library.tracks, queryData?.nextData, routeArtistId]);
   const homeGenres = useMemo(
     () =>
       [...genreStats]
@@ -1792,17 +1451,10 @@ function useLibraryCollections({
         .slice(0, 12),
     [genreStats],
   );
-  const { favoriteTotals, favoriteCount } = computeFavoriteTotals(
-    favoritePages,
-    favoriteArtists.length,
-    favoriteAlbums.length,
-    favoriteTracks.length,
-  );
   const activeCount = computeActiveCount({
     section,
     tab: route.tab,
     pageData,
-    favoriteCount,
     libraryAlbumsCount: library.albums.length,
     ownedTracksCount: ownedLibraryTracks.length,
     filteredArtistsCount: filteredArtists.length,
@@ -1810,21 +1462,9 @@ function useLibraryCollections({
     filteredTracksCount: filteredTracks.length,
     sortedGenresCount: sortedGenres.length,
   });
-  const collectionTracks = useMemo(() => {
-    if (section === "favorites") return favoriteTracks;
-    if (section === "albums") return filteredAlbums.flatMap(getAlbumTracks);
-    if (section === "tracks") return filteredTracks;
-    if (section === "genres" && selectedGenre) return filteredTracks;
-    return ownedLibraryTracks;
-  }, [
-    favoriteTracks,
-    filteredAlbums,
-    filteredTracks,
-    getAlbumTracks,
-    ownedLibraryTracks,
-    section,
-    selectedGenre,
-  ]);
+  let collectionTracks = null;
+  if (section === "home") collectionTracks = ownedLibraryTracks;
+  if (section === "tracks") collectionTracks = filteredTracks;
   const homeTracksPage = useMemo(() => {
     if (section !== "home" || !Array.isArray(queryData?.nextData)) return null;
     return queryData.nextData.find((page) => page.kind === "tracks") ?? null;
@@ -1854,25 +1494,9 @@ function useLibraryCollections({
         sortDirection,
       });
     }
-    if (section === "favorites") {
-      return computeFavoritesQueueSpec({
-        favoritePages,
-        favoriteTracksCount: favoriteTracks.length,
-        pageIndex: route.pageIndex,
-        listPageSize: route.listPageSize,
-        effectiveSource: route.effectiveSource,
-        normalizedQuery,
-        selectedGenre,
-        selectedStatus: route.selectedStatus,
-        sortMode: route.sortMode,
-        sortDirection,
-      });
-    }
     return null;
   }, [
     route.effectiveSource,
-    favoritePages,
-    favoriteTracks.length,
     filteredTracks.length,
     homeTracksPage,
     isPreviewLibrary,
@@ -1897,17 +1521,11 @@ function useLibraryCollections({
     filteredTracks,
     genreStats,
     sortedGenres,
-    favoriteArtists,
-    favoriteAlbums,
-    favoriteTracks,
     homeRails,
-    artistTopTracks,
     homeGenres,
-    favoriteTotals,
-    favoriteCount,
     activeCount,
     collectionTracks,
-    collectionPlayable: collectionTracks.some((track) => firstAvailableFile(track)),
+    collectionPlayable: collectionTracks?.some((track) => firstAvailableFile(track)) ?? false,
     libraryQueueSpec,
   };
 }
@@ -1918,150 +1536,32 @@ function isLibraryPlayable({
   section,
   homeTrackTotal,
   pageData,
-  favoriteTrackTotal,
 }: {
   libraryUpdating: boolean;
   collectionPlayable: boolean;
   section: string;
   homeTrackTotal: number | undefined;
   pageData: ComputedPageData;
-  favoriteTrackTotal: number;
 }) {
   if (libraryUpdating) return false;
   if (collectionPlayable) return true;
   if (section === "home") return (homeTrackTotal ?? 0) > 0;
   if (section === "tracks") return pageData?.kind === "tracks" && pageData.total > 0;
-  if (section === "favorites") return favoriteTrackTotal > 0;
   return false;
 }
 
-function LibraryArtistDetailView({
-  loading,
-  error,
-  libraryArtist,
-  library,
-  isPreviewLibrary,
-  artistTopTracks,
-  favoriteIds,
-  actions,
-  loadArtistTracks,
-  renderAlbumCard,
-  scanProgress,
-  artistAddToPlaylistItem,
-  artistMbidMenuItems,
-  libraryArtistMonitoringItems,
-  modals,
-  statusView,
-}: {
-  loading: boolean;
-  error: string | null;
-  libraryArtist: LibraryArtist | null;
-  library: LibraryData;
-  isPreviewLibrary: boolean;
-  artistTopTracks: LibraryPageTrack[];
-  favoriteIds: Set<string>;
-  actions: ReturnType<typeof useLibraryActions>;
-  loadArtistTracks: (artist: LibraryArtist) => Promise<{
-    tracks: LibraryPageTrack[];
-    lookup: ReturnType<ReturnType<typeof useLibraryActions>["lookupWithPages"]> | null;
-  }>;
-  renderAlbumCard: (album: LibraryAlbum, options?: AlbumCardOptions) => ReactNode;
-  scanProgress: ReactNode;
-  artistAddToPlaylistItem: (artist: LibraryArtist) => LibraryMenuItem;
-  artistMbidMenuItems: (artist: LibraryArtist | null | undefined) => LibraryMenuItem[];
-  libraryArtistMonitoringItems: LibraryMenuItem[];
-  modals: ReactNode;
-  statusView: ReactNode;
-}) {
-  if (!loading && !error && libraryArtist) {
-    const manageItems = groupMenuItems(
-      [
-        ...artistMbidMenuItems(libraryArtist),
-        ...actions.refreshArtistTagsMenuItem(libraryArtist),
-        ...actions.rescanMenuItem({ artistId: libraryArtist.id }, libraryArtist),
-      ],
-      libraryArtistMonitoringItems,
-    );
-    return (
-      <Suspense
-        fallback={
-          <div className="library-page native-library-page">
-            {modals}
-            <div className="native-library-content">
-              <SkeletonLibraryArtist label="Loading library" />
-            </div>
-          </div>
-        }
-      >
-        <LibraryArtistDetail
-          modals={modals}
-          artist={libraryArtist}
-          albums={library.albums}
-          topTracks={isPreviewLibrary ? null : artistTopTracks}
-          favorite={favoriteIds.has(favoriteId("artist", libraryArtist))}
-          actions={actions}
-          loadTracks={() => loadArtistTracks(libraryArtist)}
-          renderAlbumCard={renderAlbumCard}
-          scanProgress={scanProgress}
-          menu={{ onMenuOpen: actions.loadStaticPlaylists }}
-          addToPlaylistItem={artistAddToPlaylistItem(libraryArtist)}
-          menuItems={[
-            ...(manageItems.length > 0
-              ? [
-                  {
-                    id: "manage",
-                    label: "Manage",
-                    icon: SlidersHorizontal,
-                    submenuItems: manageItems,
-                  },
-                ]
-              : []),
-            ...actions.pluginMenuItems("artist", { artistId: libraryArtist.id }),
-            ...(actions.canDeleteArtist && canRemoveLibraryArtist(libraryArtist)
-              ? [
-                  {
-                    id: "delete",
-                    label: "Delete artist…",
-                    icon: Trash2,
-                    danger: true,
-                    onSelect: () =>
-                      actions.openLibraryRemoval({ kind: "artist", entity: libraryArtist }),
-                  },
-                ]
-              : []),
-          ]}
-        />
-      </Suspense>
-    );
-  }
-  return (
-    <div className="library-page native-library-page">
-      {modals}
-      {statusView}
-      {!loading && !error && !libraryArtist && (
-        <EmptyState title="Not found" message="This item is no longer in the Library." />
-      )}
-    </div>
-  );
-}
-
 function LibraryPage() {
-  const navigate = useNavigate();
-  const { section: routeSection, artistId: routeArtistId } = useParams();
+  const { section: routeSection } = useParams();
   const { showError, showSuccess } = useToast();
   const rescan = useLibraryRescan();
-  const [mbidArtist, setMbidArtist] = useState<LibraryArtist | null | undefined>(null);
-  const [homeAlbumsGridRef, homeAlbumColumns] = useResponsiveReleaseLimit({
-    cardMinWidth: 152,
-  });
 
   useFriendLibrariesRefresh();
   const { refreshing, scanStatus, unfinishedFullScan, refreshLibrary } = useLibraryRefresh(
     showError,
     showSuccess,
   );
-  const route = useLibraryRouteParams(routeSection, routeArtistId);
-  const queryState = useLibraryQueryState(route, routeArtistId);
+  const route = useLibraryRouteParams(routeSection);
+  const queryState = useLibraryQueryState(route);
   const {
     libraryQueryKey,
     libraryUpdating,
@@ -2072,168 +1572,36 @@ function LibraryPage() {
     loading,
     error,
     pageData,
-    favoritePages,
   } = queryState;
 
-  const handleLibraryEntityRemoved = useCallback(
-    (removal: LibraryRemoval) => {
-      if (removal.kind === "artist" && String(routeArtistId) === String(removal.entity.id)) {
-        navigate("/library/artists" + route.previewQuery);
-      }
-    },
-    [navigate, route.previewQuery, routeArtistId],
-  );
   const actions = useLibraryActions({
     libraryQueryKey,
     library,
     favoriteIds,
     isPreviewLibrary,
     forcePreview: route.forcePreview,
-    onRemoved: handleLibraryEntityRemoved,
   });
-  const { getAlbumForTrack, getAlbumTracks, lookupWithPages } = actions;
   const collections = useLibraryCollections({
     route,
     queryData,
     library,
-    favoriteIds,
     isPreviewLibrary,
     pageData,
-    favoritePages,
-    routeArtistId,
     actions,
   });
-  const albumStatuses = useLibraryAlbumStatuses(
+  const { renderAlbumCard, artistMbidMenuItems, playbackFor, modals } = useLibraryCards({
+    actions,
     library,
     isPreviewLibrary,
-    actions.albumAvailability,
-  );
+    connectedFriendsById: route.connectedFriendsById,
+    row: route.tab === "albums" && route.viewMode === "list",
+  });
   const filterArtistName = route.selectedArtist
     ? library.artists.find((artist) => String(artist.id) === route.selectedArtist)?.name
     : undefined;
-  const libraryArtist = routeArtistId
-    ? actions.artistsById.get(String(routeArtistId)) || null
-    : null;
-  const libraryArtistMonitoring = useArtistMonitoring({
-    mbid: !isPreviewLibrary ? libraryArtist?.mbid : null,
-    artistName: libraryArtist?.name,
-    canChange: actions.canChangeMonitoring,
-    canAdd: actions.canEditArtistMbid,
-    onChanged: invalidateLibraryViews,
-  });
-  const libraryArtistMonitoringItems = resolveArtistMonitoringMenuItems(
-    libraryArtist,
-    isPreviewLibrary,
-    libraryArtistMonitoring,
-  );
-
   useDocumentTitle(
-    resolveLibraryDocumentTitle(
-      route.isDetail,
-      libraryArtist?.name,
-      route.section,
-      route.selectedGenre,
-      filterArtistName,
-    ),
+    resolveLibraryDocumentTitle(route.section, route.selectedGenre, filterArtistName),
   );
-
-  const loadArtistTracks = useCallback(
-    async (artist: LibraryArtist) => {
-      if (isPreviewLibrary) {
-        return {
-          tracks: library.albums
-            .filter((album) => String(album.artistId) === String(artist.id))
-            .flatMap(getAlbumTracks),
-          lookup: null,
-        };
-      }
-      const pages = [];
-      for (let page = 1; ; page += 1) {
-        const result = await getLibraryPage({
-          kind: "tracks",
-          artistId: artist.id,
-          page,
-          pageSize: LIBRARY_PAGE_SIZE,
-          availableOnly: true,
-        });
-        pages.push(result);
-        if (!result.hasMore) break;
-      }
-      const lookup = lookupWithPages(pages);
-      const position = (track: LibraryTrack) => {
-        const album = getAlbumForTrack(track, lookup.albumsById);
-        const relation = track.albums.find((entry) => String(entry.albumId) === String(album?.id));
-        return {
-          released: album?.releaseDate || "",
-          album: text(album?.title),
-          disc: Number(relation?.discNumber || 0),
-          number: Number(relation?.trackNumber || 0),
-        };
-      };
-      const tracks = pages
-        .flatMap((page) => (Array.isArray(page.tracks) ? page.tracks : []))
-        .map((track) => ({ track, position: position(track) }))
-        .sort(
-          (left, right) =>
-            left.position.released.localeCompare(right.position.released) ||
-            left.position.album.localeCompare(right.position.album) ||
-            left.position.disc - right.position.disc ||
-            left.position.number - right.position.number,
-        )
-        .map(({ track }) => track);
-      return { tracks, lookup };
-    },
-    [getAlbumForTrack, getAlbumTracks, isPreviewLibrary, library.albums, lookupWithPages],
-  );
-
-  const handleArtistMbidSaved = (result: ArtistMatchResult) => {
-    const previousId = mbidArtist?.id;
-    setMbidArtist(null);
-    const previousName = mbidArtist?.name || "Artist";
-    showSuccess(formatArtistMbidSavedMessage(previousName, result));
-    if (
-      routeArtistId &&
-      String(routeArtistId) === String(previousId) &&
-      String(result.id) !== String(previousId)
-    ) {
-      const path = actions.libraryArtistPath(result);
-      if (path) navigate(path);
-    }
-  };
-
-  const artistMbidMenuItems = (artist: LibraryArtist | null | undefined) =>
-    actions.canEditArtistMbid
-      ? [
-          {
-            id: "mbid",
-            label: "Match artist",
-            icon: Fingerprint,
-            onSelect: () => setMbidArtist(artist),
-          },
-        ]
-      : [];
-
-  const artistAddToPlaylistItem = (artist: LibraryArtist) =>
-    actions.collectionAddToPlaylistItem({
-      key: "artist:" + artist.id,
-      label: artist.name || "Artist",
-      defaultName: `${artist.name || "Artist"} Picks`,
-      load: () => loadArtistTracks(artist),
-    });
-
-  const discoverArtistMenuItem = (artist: LibraryArtist): LibraryMenuItem | null =>
-    hasMbid(artist)
-      ? {
-          id: "discover",
-          label: "Open in Discover",
-          icon: Sparkles,
-          onSelect: () => {
-            navigate("/artist/" + encodeURIComponent(artist.mbid), {
-              state: actions.discoverArtistState(artist),
-            });
-          },
-        }
-      : null;
 
   const renderTrackList = (tracks: LibraryPageTrack[], label: string) => {
     const libraryQueue =
@@ -2248,210 +1616,32 @@ function LibraryPage() {
           rows={tracks.map((track, index) =>
             actions.buildLibraryTrackRow(track, index, tracks, libraryQueue),
           )}
+          selectionMenu={actions.trackSelectionMenu(tracks)}
         />
       </Suspense>
     );
   };
 
   const renderArtistCard = (artist: LibraryArtist) => {
-    const isFavorite = favoriteIds.has(favoriteId("artist", artist));
-    const artistMonitoringItem = actions.artistMonitoringMenuItem(artist);
     const friend = resolveEntityFriend(artist, route.connectedFriendsById);
     const albumTotal = artistAlbumTotal(artist);
     return (
-      <article
-        className="native-library-card native-library-card--artist"
-        data-library-menu-target
-        data-artwork-scope
+      <LibraryArtistCard
         key={artist.id}
-      >
-        <div className="native-library-card__cover-wrap">
-          <RouteLink
-            to={actions.libraryArtistPath(artist)}
-            className="native-library-card__cover native-library-card__cover--round"
-            data-artwork
-            aria-label={"Open " + (artist.name || "artist")}
-          >
-            <Cover src={artist.coverUrl} label={artist.name} round />
-          </RouteLink>
-          <LibraryItemMenu
-            label={artist.name || "Artist"}
-            onMenuOpen={actions.loadStaticPlaylists}
-            items={(() => {
-              const manageItems = groupMenuItems(
-                [...artistMbidMenuItems(artist), ...actions.refreshArtistTagsMenuItem(artist)],
-                [artistMonitoringItem],
-              );
-              return groupMenuItems(
-                actions.collectionQueueItems(() => loadArtistTracks(artist), false, {
-                  seed: { artists: [{ id: String(artist.id) }] },
-                  label: artist.name || "Artist",
-                }),
-                [
-                  artistAddToPlaylistItem(artist),
-                  discoverArtistMenuItem(artist),
-                  actions.shareMenuItem({ kind: "artist", entity: artist }),
-                  {
-                    id: "info",
-                    label: "View info",
-                    icon: Info,
-                    onSelect: () => actions.openLibraryInfo({ kind: "artist", entity: artist }),
-                  },
-                ],
-                [
-                  manageItems.length > 0
-                    ? {
-                        id: "manage",
-                        label: "Manage",
-                        icon: SlidersHorizontal,
-                        submenuItems: manageItems,
-                      }
-                    : null,
-                  ...actions.pluginMenuItems("artist", { artistId: artist.id }),
-                  actions.canDeleteArtist && canRemoveLibraryArtist(artist)
-                    ? {
-                        id: "delete",
-                        label: "Delete artist…",
-                        icon: Trash2,
-                        danger: true,
-                        onSelect: () =>
-                          actions.openLibraryRemoval({ kind: "artist", entity: artist }),
-                      }
-                    : null,
-                ],
-              );
-            })()}
-          />
-        </div>
-        <div className="native-library-card__body">
-          <div className="native-library-card__title-row">
-            <Tooltip content={artist.name}>
-              <RouteLink
-                to={actions.libraryArtistPath(artist)}
-                className="native-library-card__title"
-              >
-                {artist.name || "Unknown Artist"}
-              </RouteLink>
-            </Tooltip>
-            <FavoriteButton
-              active={isFavorite}
-              pending={Boolean(actions.pendingFavorite)}
-              label={artist.name || "artist"}
-              onClick={() => actions.toggleFavorite("artist", artist)}
-            />
-          </div>
-          <span className="native-library-card__meta native-library-card__meta--friend">
-            {friend ? (
-              <FriendSourceDot handle={friend.handle} colorSlot={friend.colorSlot} />
-            ) : null}
+        artist={artist}
+        actions={actions}
+        playbackFor={playbackFor}
+        row={route.viewMode === "list"}
+        matchItems={artistMbidMenuItems(artist)}
+        detail={
+          <div className="native-library-card__artist-row">
+            {friend && <FriendSourceDot handle={friend.handle} colorSlot={friend.colorSlot} />}
             <span>
               {albumTotal} album{albumTotal === 1 ? "" : "s"}
             </span>
-          </span>
-        </div>
-      </article>
-    );
-  };
-
-  const renderAlbumCardArtistRow = (
-    album: LibraryAlbum,
-    artist: LibraryArtist | null | undefined,
-  ) => {
-    const friend = resolveEntityFriend(album, route.connectedFriendsById);
-    return (
-      <div className="native-library-card__artist-row">
-        {friend ? <FriendSourceDot handle={friend.handle} colorSlot={friend.colorSlot} /> : null}
-        {artist ? (
-          <RouteLink to={actions.libraryArtistPath(artist)} className="native-library-card__artist">
-            {artist.name}
-          </RouteLink>
-        ) : (
-          <span className="native-library-card__artist">
-            {album.albumArtist || "Unknown Artist"}
-          </span>
-        )}
-      </div>
-    );
-  };
-
-  const renderAlbumCard = (album: LibraryAlbum, rawOptions?: AlbumCardOptions) => {
-    const { showArtist, showType, showTotal } = { ...ALBUM_CARD_DEFAULTS, ...rawOptions };
-    const artist = actions.getArtistForAlbum(album);
-    const albumEmpty =
-      !actions.getAlbumTracks(album).length && !album.trackCount && !album.trackIds.length;
-    const meta = albumCardMeta(album, actions.albumAvailability(album), { type: showType });
-    const isFavorite = favoriteIds.has(favoriteId("album", album));
-    const { downloadState, cardStatus, albumTitle, albumLabel, albumLinkState } =
-      buildAlbumCardModel(album, artist, albumStatuses[album.id]);
-    const albumMonitoringItem = actions.albumMonitoringMenuItem(album);
-    const albumPath = actions.libraryAlbumPath(album);
-    const loadAlbum = () => actions.loadAlbumCollection(album);
-    return (
-      <article
-        className="native-library-card"
-        data-library-menu-target
-        data-artwork-scope
-        key={album.id}
-      >
-        <div className="native-library-card__cover-wrap">
-          <RouteLink
-            to={albumPath}
-            state={albumLinkState}
-            className="native-library-card__cover"
-            data-artwork
-            aria-label={"Open " + albumLabel}
-          >
-            <Cover src={album.coverUrl} label={album.title} />
-          </RouteLink>
-          <TooltipButton
-            className="native-library-card__play"
-            onClick={() => actions.playCollection(loadAlbum)}
-            disabled={albumEmpty}
-            label={"Play " + albumLabel}
-            aria-label={"Play " + albumLabel}
-          >
-            <Play aria-hidden="true" />
-          </TooltipButton>
-          <LibraryItemMenu
-            label={albumTitle}
-            onMenuOpen={actions.loadStaticPlaylists}
-            items={actions.albumMenuItems(album, artist, {
-              queueItems: actions.collectionQueueItems(loadAlbum, albumEmpty, {
-                seed: { albumIds: [String(album.id)] },
-                label: albumTitle,
-              }),
-              addToPlaylistItem: actions.albumAddToPlaylistItem(album, loadAlbum),
-              monitoringItem: albumMonitoringItem,
-            })}
-          />
-        </div>
-        <div className="native-library-card__body">
-          <div className="native-library-card__title-row">
-            <Tooltip content={album.title}>
-              <RouteLink
-                to={albumPath}
-                state={albumLinkState}
-                className="native-library-card__title"
-              >
-                {album.title || "Unknown Album"}
-              </RouteLink>
-            </Tooltip>
-            <FavoriteButton
-              active={isFavorite}
-              pending={Boolean(actions.pendingFavorite)}
-              label={albumLabel}
-              onClick={() => actions.toggleFavorite("album", album)}
-            />
           </div>
-          {showArtist ? renderAlbumCardArtistRow(album, artist) : null}
-          <AlbumCardMetaSummary
-            meta={meta}
-            showTotal={showTotal}
-            downloadStatus={downloadState?.status}
-            cardStatus={cardStatus}
-          />
-        </div>
-      </article>
+        }
+      />
     );
   };
 
@@ -2496,44 +1686,12 @@ function LibraryPage() {
       )}
       {isPreviewLibrary ? null : (
         <>
-          <LibraryHomeMixes />
+          <DiscoverMixes />
           <LibraryHomePlaylists />
         </>
       )}
     </div>
   );
-
-  const renderFavorites = () => {
-    if (!collections.favoriteCount) {
-      return <EmptyState title="No favorites" message="Favorite music to find it here." />;
-    }
-    return (
-      <div className="native-library-favorites">
-        {collections.favoriteArtists.length > 0 && (
-          <section className="native-library-section">
-            <LibrarySectionHeader title="Artists" count={collections.favoriteTotals.artists} />
-            <div className="native-library-grid native-library-grid--artists">
-              {collections.favoriteArtists.map(renderArtistCard)}
-            </div>
-          </section>
-        )}
-        {collections.favoriteAlbums.length > 0 && (
-          <section className="native-library-section">
-            <LibrarySectionHeader title="Albums" count={collections.favoriteTotals.albums} />
-            <div className="native-library-grid">
-              {collections.favoriteAlbums.map((album) => renderAlbumCard(album))}
-            </div>
-          </section>
-        )}
-        {collections.favoriteTracks.length > 0 && (
-          <section className="native-library-section">
-            <LibrarySectionHeader title="Tracks" count={collections.favoriteTotals.tracks} />
-            {renderTrackList(collections.favoriteTracks, "Favorite tracks")}
-          </section>
-        )}
-      </div>
-    );
-  };
 
   const renderGenres = () => (
     <div className="native-library-genre-list">
@@ -2566,33 +1724,13 @@ function LibraryPage() {
 
   const scanProgress = resolveScanProgressBanner(refreshing, scanStatus, rescan);
 
-  const renderLibraryModals = () => (
-    <>
-      {libraryArtistMonitoring.dialog}
-      {actions.renderModals()}
-      {mbidArtist ? (
-        <Suspense fallback={null}>
-          <ArtistMatchModal
-            key={mbidArtist.id}
-            artist={mbidArtist}
-            onClose={() => setMbidArtist(null)}
-            onSaved={handleArtistMbidSaved}
-          />
-        </Suspense>
-      ) : null}
-    </>
-  );
-
   const renderStatus = () => (
     <LibraryStatusView
       loading={loading}
       error={error}
-      isDetail={route.isDetail}
       section={route.section}
       tab={route.tab}
       viewMode={route.viewMode}
-      homeAlbumsGridRef={homeAlbumsGridRef}
-      homeAlbumColumns={homeAlbumColumns}
       refreshing={refreshing}
       onRefresh={() => void refreshLibrary("quick")}
     />
@@ -2600,7 +1738,6 @@ function LibraryPage() {
 
   const renderSectionContent = () => {
     if (route.section === "home") return renderHome();
-    if (route.section === "favorites") return renderFavorites();
     if (route.tab === "artists") {
       return (
         <div
@@ -2625,29 +1762,6 @@ function LibraryPage() {
     return renderGenres();
   };
 
-  if (route.isDetail) {
-    return (
-      <LibraryArtistDetailView
-        loading={loading}
-        error={error}
-        libraryArtist={libraryArtist}
-        library={library}
-        isPreviewLibrary={isPreviewLibrary}
-        artistTopTracks={collections.artistTopTracks}
-        favoriteIds={favoriteIds}
-        actions={actions}
-        loadArtistTracks={loadArtistTracks}
-        renderAlbumCard={renderAlbumCard}
-        scanProgress={scanProgress}
-        artistAddToPlaylistItem={artistAddToPlaylistItem}
-        artistMbidMenuItems={artistMbidMenuItems}
-        libraryArtistMonitoringItems={libraryArtistMonitoringItems}
-        modals={renderLibraryModals()}
-        statusView={renderStatus()}
-      />
-    );
-  }
-
   return (
     <LibraryMainView
       route={route}
@@ -2663,7 +1777,7 @@ function LibraryPage() {
           onRefresh={(mode, fresh) => void refreshLibrary(mode, fresh)}
         />
       }
-      modals={renderLibraryModals()}
+      modals={modals}
       statusView={renderStatus()}
       sectionContent={renderSectionContent()}
     />
@@ -2707,8 +1821,6 @@ function LibraryMainHeader({
     route.selectedStatus && LIBRARY_STATUS_LABELS[route.selectedStatus],
     filterArtistName,
   ].filter((entry): entry is string => Boolean(entry));
-  const showLibraryShuffle =
-    route.section === "home" || route.section === "tracks" || route.section === "favorites";
 
   return (
     <header
@@ -2719,7 +1831,7 @@ function LibraryMainHeader({
         pageCount={pageCount}
         loading={loading}
         libraryPlayable={libraryPlayable}
-        showLibraryShuffle={showLibraryShuffle}
+        showLibraryPlayback={collections.collectionTracks !== null}
         shuffleActive={actions.matchesSource(LIBRARY_SOURCE) && actions.isShuffleEnabled}
         showSourceSelect={route.onlineFriends.length > 0}
         activeSourceValue={route.activeSourceValue}
@@ -2794,7 +1906,6 @@ function LibraryMainBody({
   libraryUpdating,
   listTotal,
   lastPage,
-  favoritePages,
   statusView,
   sectionContent,
 }: {
@@ -2805,7 +1916,6 @@ function LibraryMainBody({
   libraryUpdating: boolean;
   listTotal: number;
   lastPage: number;
-  favoritePages: ComputedFavoritePages;
   statusView: ReactNode;
   sectionContent: ReactNode;
 }) {
@@ -2831,7 +1941,7 @@ function LibraryMainBody({
             pageCount={lastPage}
             onChange={route.setPageIndex}
             numbered={{
-              total: favoritePages ? null : listTotal,
+              total: listTotal,
               pageSize: route.listPageSize,
               pageSizes: LIBRARY_PAGE_SIZES,
               onPageSize: (size) =>
@@ -2867,17 +1977,8 @@ function LibraryMainView({
   statusView: ReactNode;
   sectionContent: ReactNode;
 }) {
-  const {
-    loading,
-    error,
-    libraryUpdating,
-    pageData,
-    favoritePages,
-    listTotal,
-    lastPage,
-    library,
-    queryData,
-  } = queryState;
+  const { loading, error, libraryUpdating, pageData, listTotal, lastPage, library, queryData } =
+    queryState;
   const pageTitle = resolveLibraryPageTitle(
     route.section,
     route.selectedGenre,
@@ -2897,10 +1998,9 @@ function LibraryMainView({
     section: route.section,
     homeTrackTotal: queryData?.homeData?.trackTotal,
     pageData,
-    favoriteTrackTotal: collections.favoriteTotals.tracks,
   });
   const playLibrary = (shuffle = false) => {
-    if (libraryUpdating) return;
+    if (libraryUpdating || !collections.collectionTracks) return;
     if (collections.libraryQueueSpec) {
       void actions.playLibraryQueue(collections.libraryQueueSpec, {
         label: pageTitle,
@@ -2937,7 +2037,6 @@ function LibraryMainView({
         libraryUpdating={libraryUpdating}
         listTotal={listTotal}
         lastPage={lastPage}
-        favoritePages={favoritePages}
         statusView={statusView}
         sectionContent={sectionContent}
       />

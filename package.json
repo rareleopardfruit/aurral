@@ -25,7 +25,7 @@
     "format": "vp fmt",
     "test": "vp test run --project unit",
     "test:integration": "vp test run --project integration",
-    "test:oracles": "vitest run --config vitest.oracle.config.ts",
+    "test:oracles": "node scripts/test-oracles.mts",
     "perf": "node scripts/perf.mts",
     "perf:baseline": "node scripts/perf.mts baseline",
     "dev": "node scripts/dev.mts",
@@ -39,6 +39,9 @@
     "docs:build": "pnpm --filter aurral-docs run build",
     "prepare": "vp config",
     "db:types": "node scripts/db-types.mts"
+  },
+  "dependencies": {
+    "valibot": "^1.6.0"
   },
   "devDependencies": {
     "@hono/node-server": "^2.1.11",
@@ -58,11 +61,10 @@
     "hono": "^4.13.23",
     "knip": "^6.53.0",
     "libxml2-wasm": "^0.7.2",
-    "music-metadata": "^13.0.5",
+    "music-metadata": "^13.4.0",
     "react": "^19.3.1",
     "sharp": "^0.35.6",
     "typescript": "^7.0.2",
-    "valibot": "^1.6.0",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",
     "vite-plus": "1.9.0",
     "vitest": "^5.1.2",

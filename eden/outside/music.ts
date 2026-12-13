@@ -21,6 +21,8 @@ export type Album = {
   id: string;
   title: string;
   type: string;
+  secondaryTypes: string[];
+  releaseStatuses: string[];
   date: string;
   freshDays: number | null;
   cover: string | null;
@@ -72,6 +74,10 @@ function buildIndexedAlbum(
     id: album.id,
     title: album.title,
     type: album.type ?? "Album",
+    secondaryTypes: album.secondarytypes ?? [],
+    releaseStatuses: [
+      ...new Set(album.releases?.flatMap(({ status }) => (status ? [status] : []))),
+    ],
     date: album.releasedate ?? "",
     freshDays: null,
     cover: album.images?.find((image) => image.CoverType === "Cover")?.Url ?? null,
@@ -232,7 +238,7 @@ export function indexMusic(catalogue: Catalogue) {
 
 export type Music = ReturnType<typeof indexMusic>;
 
-export type OutsideRequest = { url: URL; method: string; body: string };
+type OutsideRequest = { url: URL; method: string; body: string };
 
 // Answers one outside service's requests with JSON. `undefined` means the stand-in
 // has no answer for that request, which the proxy reports as a 404.

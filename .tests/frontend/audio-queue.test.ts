@@ -5,6 +5,8 @@ import {
   AUTOPLAY_SOURCE,
   getUpcomingTracks,
   initialQueueState,
+  findPlaybackTrack,
+  playlistPlaybackSource,
   normalizePlaylistQueueTrack,
   normalizeQueueTrack,
   normalizePreviewTrack,
@@ -28,9 +30,39 @@ test("flow playback can opt out of listening history", () => {
   assert.equal(normalizePlaylistQueueTrack(track, { recordHistory: false }).recordHistory, false);
 });
 
-test("a Deezer preview in a playlist reaches the player as a preview", () => {
-  assert.equal(normalizePlaylistQueueTrack({ ...track, isPreview: true }).isPreview, true);
+test("playlist and saved Flow previews stay marked and out of listening history", () => {
+  for (const sample of [
+    { ...track, isPreview: true },
+    { ...track, status: "saved" as const },
+  ]) {
+    const queued = normalizePlaylistQueueTrack(sample, { recordHistory: true });
+    assert.equal(queued.isPreview, true);
+    assert.equal(queued.recordHistory, false);
+    assert.equal(findPlaybackTrack([sample], queued), sample);
+    assert.equal(findPlaybackTrack([track], queued), undefined);
+    assert.equal(findPlaybackTrack([queued], normalizePlaylistQueueTrack(track)), undefined);
+  }
   assert.equal(normalizePlaylistQueueTrack(track).isPreview, false);
+});
+
+test("sync keeps the playing song attached to its playlist across the change of row IDs", () => {
+  const catalog = { provider: "deezer", id: "42" } as const;
+  const saved = { id: "local", name: "Mix" };
+  const playing = normalizePlaylistQueueTrack({ ...track, id: "12", libraryTrackId: 12 });
+  const row = { ...track, id: "job", libraryTrackId: 12 };
+  const synced = playlistPlaybackSource(saved, catalog);
+  assert.deepEqual(synced, playlistPlaybackSource({ ...catalog, name: "Mix" }));
+  assert.notEqual(synced.type, playlistPlaybackSource(saved).type);
+  assert.equal(findPlaybackTrack([row], playing), row);
+  assert.equal(findPlaybackTrack([row], { ...playing, libraryTrackId: "12" }), row);
+  const repeat = { ...row, id: "repeat" };
+  assert.equal(findPlaybackTrack([row, repeat], normalizePlaylistQueueTrack(repeat)), repeat);
+  assert.equal(findPlaybackTrack([row], { ...playing, libraryTrackId: 25 }), undefined);
+  const clip = normalizePlaylistQueueTrack({ ...track, isPreview: true });
+  const sample = { ...track, id: "queued", isPreview: true };
+  assert.equal(findPlaybackTrack([sample], clip), sample);
+  assert.equal(findPlaybackTrack([row], clip), undefined);
+  assert.equal(findPlaybackTrack([{ ...sample, artistName: "Someone else" }], clip), undefined);
 });
 
 test("previews and playlist tracks keep their cover so the player and album-art theme can show it", () => {
@@ -643,4 +675,40 @@ test("file names that match built-in object keys are not treated as known format
     resolveTrackStreamFormat({ finalPath: "/music/Artist/Album/01.constructor", quality: "FLAC" }),
     "flac",
   );
+});
+
+test("switching previews preserves the interrupted queue, position and playback intent", () => {
+  const original = queueReducer(initialQueueState, {
+    type: "PLAY_QUEUE",
+    tracks: [normalizeQueueTrack(track), normalizeQueueTrack({ ...track, id: "next" })],
+  });
+  const sample = normalizePreviewTrack({ title: "Clip", preview_url: "/clip" }, "Artist");
+  for (const playing of [true, false]) {
+    const first = queueReducer(original, {
+      type: "PREVIEW",
+      track: sample,
+      position: 102.5,
+      playing,
+    });
+    const second = queueReducer(first, {
+      type: "PREVIEW",
+      track: { ...sample, title: "Other" },
+      position: 3,
+      playing: true,
+    });
+    assert.equal(second.preview?.track.title, "Other");
+    assert.equal(second.preview?.position, 102.5);
+    const restored = queueReducer(second, { type: "END_PREVIEW" });
+    assert.equal(restored.autoplay, playing);
+    assert.equal(restored.queue, original.queue);
+    assert.equal(restored.playbackOrder, original.playbackOrder);
+    assert.equal(restored.currentIndex, original.currentIndex);
+    assert.equal(restored.preview, null);
+    const replacement = queueReducer(second, {
+      type: "PLAY_QUEUE",
+      tracks: [normalizeQueueTrack(track)],
+    });
+    assert.equal(replacement.preview, null);
+    assert.equal(queueReducer(replacement, { type: "END_PREVIEW" }), replacement);
+  }
 });

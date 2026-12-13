@@ -1,7 +1,12 @@
+import { getStarsChangedStmt, touchStars } from "./starChanges.ts";
 import * as v from "valibot";
 import { lenientCount, lenientText } from "./integrationData.ts";
 import { audioContentType } from "./audioFileStream.ts";
-import { playlistJobEntries, staticPlaylistJobs } from "./playlists/playlistJobs.ts";
+import {
+  playlistJobEntries,
+  staticPlaylistJobs,
+  staticPlaylistTrackSummaries,
+} from "./playlists/playlistJobs.ts";
 import { randomUUID } from "node:crypto";
 import type { RequestUser } from "../middleware/requestUser.ts";
 import { dbOps, userOps } from "../db/helpers/index.ts";
@@ -9,6 +14,7 @@ import { db } from "../config/db-sqlite.ts";
 import {
   getAlbumStats,
   getLibraryAlbumSummariesByIds,
+  getLibraryAlbumSummariesByIdentityKeys,
   getLibraryAlbumSummaryPage,
   getLibraryArtistPage,
   getLibraryFavoriteTargetKeys,
@@ -67,7 +73,6 @@ import type {
   LibraryArtistsRow,
   LibraryTracksRow,
   SubsonicRatingsRow,
-  SubsonicStarChangesRow,
   SubsonicStarsRow,
 } from "../db/rows.ts";
 import { libraryNameKey, subsonicId as idFor } from "./libraryMediaStore.ts";
@@ -84,10 +89,12 @@ import {
 } from "./playlists/playlistLibrary.ts";
 import type { QueueEntry } from "./queueEntry.ts";
 import { getCachedArtistByMbid } from "./providers/metadataProvider.ts";
+import { getManagementMaps } from "./libraryManagementStore.ts";
 import {
   getCustomArtwork,
   getCustomArtworkMap,
   getCustomArtworkRevision,
+  getLibraryCustomArtworkMaps,
 } from "./customArtworkService.ts";
 
 const LIBRARY_IMAGE_PROFILE = "library";
@@ -771,12 +778,18 @@ const albumData = (library: IndexedLibrary, album: LibraryAlbum) => {
 const toAlbumSummary = (library: IndexedLibrary, album: LibraryAlbum) =>
   albumData(library, album).value;
 
-const toSubsonicAlbumSummaries = (summaries: LibraryAlbumSummary[], viewer: Viewer) => {
+const toSubsonicAlbumSummaries = (
+  summaries: LibraryAlbumSummary[],
+  viewer: Viewer,
+  preloadedAlbumArtwork?: Map<string, number>,
+) => {
   if (!summaries.length) return [];
-  const customAlbumArtwork = getCustomArtworkMap(
-    "album",
-    summaries.map((album) => String(album.id)),
-  );
+  const customAlbumArtwork =
+    preloadedAlbumArtwork ??
+    getCustomArtworkMap(
+      "album",
+      summaries.map((album) => String(album.id)),
+    );
   return summaries.map((album) => {
     const artistValue = {
       id: idFor("artist", album.artist.identityKey),
@@ -1057,11 +1070,6 @@ function playlistJobFromId(user: SubsonicUser, value: string) {
 }
 
 const isPlayableJob = (job: DownloadJob) => job.status === "done";
-
-const visiblePlaylistJobs = (
-  flow: PlaylistOwner,
-  { includePending = false }: { includePending?: boolean } = {},
-) => playlistJobs(flow).filter((job) => includePending || isPlayableJob(job));
 
 const playlistCoverArt = (kind: string, playlistId: string, revision: number | undefined) =>
   revision
@@ -1525,14 +1533,6 @@ const addStarStmt = db.prepare(
 const removeStarStmt = db.prepare(
   "DELETE FROM subsonic_stars WHERE user_id = ? AND entity_kind = ? AND entity_key = ?",
 );
-const touchStarsStmt = db.prepare(
-  `INSERT INTO subsonic_star_changes (user_id, changed_at) VALUES (?, ?)
-   ON CONFLICT(user_id) DO UPDATE SET changed_at = excluded.changed_at`,
-);
-const getStarsChangedStmt = db.prepare<[number], Pick<SubsonicStarChangesRow, "changed_at">>(
-  "SELECT changed_at FROM subsonic_star_changes WHERE user_id = ?",
-);
-
 function getPlayedAlbums(
   type: "frequent" | "recent",
   user: SubsonicUser,
@@ -1546,14 +1546,6 @@ function getPlayedAlbums(
     viewerFor(user),
   );
 }
-
-// Clients compare lastModified for equality/greater-than, so a star change must land strictly after
-// both the previous star timestamp and the library timestamp even on a fast clock.
-const touchStars = (userId: number) => {
-  const previous = Number(getStarsChangedStmt.get(userId)?.changed_at) || 0;
-  const floor = Math.max(previous, getLibraryIndexLastModified() ?? 0);
-  touchStarsStmt.run(userId, Math.max(Date.now(), floor + 1));
-};
 
 const trackFromJob = (job: DownloadJob | null | undefined) => {
   if (!job) return null;
@@ -2251,9 +2243,60 @@ export function getLibraryStars(user: SubsonicUser) {
   return { keys, favorites };
 }
 
+const favoriteTrackKeys = db.prepare<
+  [number, string],
+  Pick<LibraryTracksRow, "id" | "identity_key"> & { starred: number }
+>(`
+  SELECT t.id, t.identity_key, s.user_id IS NOT NULL AS starred
+  FROM library_tracks t
+  LEFT JOIN subsonic_stars s ON s.user_id = ? AND s.entity_kind = 'song' AND s.entity_key = t.identity_key
+  WHERE t.id IN (SELECT value FROM json_each(?))
+`);
+
+const playlistSongStars = db.prepare<[number], StarKey>(
+  "SELECT entity_kind, entity_key FROM subsonic_stars WHERE user_id=? AND entity_kind IN ('flow-song', 'shared-song')",
+);
+
+export function getTrackFavorites(user: RequestUser, ids: number[]) {
+  const playlistStars = libraryStarRows(user, playlistSongStars.all(user.id));
+  const songs = new Set(
+    playlistStars.filter((row) => row.entity_kind === "song").map((row) => row.entity_key),
+  );
+  return Object.fromEntries(
+    favoriteTrackKeys
+      .all(user.id, JSON.stringify(ids))
+      .map(({ id, identity_key, starred }) => [
+        id,
+        { id: idFor("song", identity_key), active: !!starred || songs.has(identity_key) },
+      ]),
+  );
+}
+
+const starredArtistsByKeysStmt = db.prepare<
+  [string],
+  Pick<LibraryArtistsRow, "id" | "identity_key" | "mbid" | "name" | "sort_name"> & {
+    album_count: number;
+  }
+>(`
+  SELECT artist.id, artist.identity_key, artist.mbid, artist.name, artist.sort_name,
+         COUNT(DISTINCT album.id) AS album_count
+  FROM library_artists AS artist
+  JOIN library_albums AS album ON album.artist_id = artist.id
+  WHERE artist.identity_key IN (SELECT value FROM json_each(?))
+    AND EXISTS (
+      SELECT 1
+      FROM library_album_tracks AS album_track
+      JOIN library_media_files AS media
+        ON media.track_id = album_track.track_id
+        AND (media.album_id = album_track.album_id OR media.album_id IS NULL)
+      WHERE album_track.album_id = album.id AND media.available = 1
+    )
+  GROUP BY artist.id
+`);
+
 const appendStarredPlaylistSong = (
   starred: StarredResult,
-  library: IndexedLibrary,
+  viewer: Viewer,
   parsed: { kind: string; key: string },
   user: SubsonicUser,
 ) => {
@@ -2264,9 +2307,8 @@ const appendStarredPlaylistSong = (
   if (!playlist) return;
   const job = jobForPlaylistSongKey(playlist, parsed.kind, parsed.key.slice(separator + 1));
   if (!job || !playlistOwnsJob(playlist, job)) return;
-  // Rows still flagged as playlist songs did not resolve to a library track above.
   const updatedAt = getCustomArtworkMap("playlist-track", [job.id]).get(String(job.id));
-  starred.song.push(toPlaylistSong(playlist, kind, job, library, null, updatedAt || null));
+  starred.song.push(toPlaylistSong(playlist, kind, job, viewer, null, updatedAt || null));
 };
 
 const buildStarred = (library: IndexedLibrary, rows: StarRow[], user: SubsonicUser) => {
@@ -2295,22 +2337,27 @@ const buildStarred = (library: IndexedLibrary, rows: StarRow[], user: SubsonicUs
   return starred;
 };
 
-export function getStarredWithLibrary(
-  user: SubsonicUser,
-  { availableOnly = false }: { availableOnly?: boolean } = {},
-) {
+function dedupeStarRows(user: SubsonicUser) {
   const stored = starredRows(user);
   const resolved = libraryStarRows(user, stored);
-  // Several playlist-song stars can resolve to the same library track; render it once.
-  const seen = new Set();
+  const seen = new Set<string>();
   const rows = resolved
     .toReversed()
     .filter((row) => {
       const key = `${row.entity_kind}:${row.entity_key}`;
-      return seen.has(key) ? false : seen.add(key);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
     })
     .toReversed();
-  // A playlist song stays favorited under the id it was starred with after it resolves to the Library.
+  return { stored, resolved, rows };
+}
+
+export function getStarredWithLibrary(
+  user: SubsonicUser,
+  { availableOnly = false }: { availableOnly?: boolean } = {},
+) {
+  const { stored, resolved, rows } = dedupeStarRows(user);
   const songIds = [
     ...new Set(
       [...stored, ...resolved]
@@ -2335,6 +2382,102 @@ export function getStarredWithLibrary(
     songIds,
     library,
   };
+}
+
+function loadStarredArtistsMap(artistKeys: string[], viewer: Viewer) {
+  const byKey = new Map<string, SubsonicArtist>();
+  if (!artistKeys.length) return byKey;
+  for (const row of starredArtistsByKeysStmt.all(JSON.stringify(artistKeys))) {
+    const starKey = `artist:${row.identity_key}`;
+    byKey.set(row.identity_key, {
+      id: idFor("artist", row.identity_key),
+      name: row.name,
+      ...(row.sort_name && { sortName: row.sort_name }),
+      coverArt: idFor("artist", row.identity_key),
+      albumCount: Number(row.album_count || 0),
+      starred: viewer.starredAt?.get(starKey),
+      ...ratingFields(viewer, starKey),
+      musicBrainzId: row.mbid || "",
+      roles: ["albumartist"],
+    });
+  }
+  return byKey;
+}
+
+function partitionStarredRows(rows: readonly StarRow[]) {
+  const artistKeys: string[] = [];
+  const albumKeys: string[] = [];
+  const songTargets: { kind: string; key: string }[] = [];
+  for (const row of rows) {
+    if (row.entity_kind === "artist") artistKeys.push(row.entity_key);
+    else if (row.entity_kind === "album") albumKeys.push(row.entity_key);
+    else if (row.entity_kind === "song") songTargets.push({ kind: "song", key: row.entity_key });
+  }
+  return { artistKeys, albumKeys, songTargets };
+}
+
+function loadStarredEntities(rows: readonly StarRow[], viewer: Viewer) {
+  const { artistKeys, albumKeys, songTargets } = partitionStarredRows(rows);
+  const artistByKey = loadStarredArtistsMap(artistKeys, viewer);
+  const management = albumKeys.length || songTargets.length ? getManagementMaps() : undefined;
+  const rawSongLibrary = songTargets.length
+    ? getLibrary({ availableOnly: true, favoriteKeys: songTargets, management })
+    : null;
+  const albumSummaries = albumKeys.length
+    ? getLibraryAlbumSummariesByIdentityKeys({
+        availableOnly: true,
+        identityKeys: albumKeys,
+        albumManagement: management?.album,
+      })
+    : [];
+  const customArtwork = getLibraryCustomArtworkMaps(
+    [
+      ...albumSummaries.map((album) => album.id),
+      ...(rawSongLibrary?.albums.map((album) => album.id) ?? []),
+    ],
+    rawSongLibrary?.tracks.map((track) => track.id) ?? [],
+  );
+  const albumById = new Map(
+    toSubsonicAlbumSummaries(albumSummaries, viewer, customArtwork.albums).map((album) => [
+      album.id,
+      album,
+    ]),
+  );
+  const songLibrary = rawSongLibrary
+    ? indexFocusedLibrary(rawSongLibrary, viewer, customArtwork)
+    : null;
+  return { artistByKey, albumById, songLibrary };
+}
+
+export function getStarred(user: SubsonicUser): StarredResult {
+  const { rows } = dedupeStarRows(user);
+  const viewer: Viewer = { starredAt: starredAtFromRows(rows), ratings: ratingsFor(user) };
+  const { artistByKey, albumById, songLibrary } = loadStarredEntities(rows, viewer);
+  const starred: StarredResult = { artist: [], album: [], song: [] };
+  for (const row of rows) {
+    if (row.entity_kind === "flow-song" || row.entity_kind === "shared-song") {
+      appendStarredPlaylistSong(
+        starred,
+        viewer,
+        { kind: row.entity_kind, key: row.entity_key },
+        user,
+      );
+    } else if (row.entity_kind === "artist") {
+      const artist = artistByKey.get(row.entity_key);
+      if (artist) starred.artist.push(artist);
+    } else if (row.entity_kind === "album") {
+      const album = albumById.get(idFor("album", row.entity_key));
+      if (album) starred.album.push(album);
+    } else if (row.entity_kind === "song" && songLibrary) {
+      const track = findLibraryEntry(songLibrary, { kind: "song", key: row.entity_key });
+      if (track) {
+        starred.song.push(
+          ...copyAlbums(songLibrary, track).map((album) => toSong(songLibrary, track, album)),
+        );
+      }
+    }
+  }
+  return starred;
 }
 
 export function getLibraryFavorites(user: SubsonicUser) {
@@ -2366,10 +2509,6 @@ export function getLibraryFavorites(user: SubsonicUser) {
     playlistSongs: starred.song.filter((song) => /^(flow|shared)-song:/.test(song.id)),
     library: { artists, albums, tracks },
   };
-}
-
-export function getStarred(user: SubsonicUser) {
-  return getStarredWithLibrary(user, { availableOnly: true }).starred;
 }
 
 export async function getArtistInfo(value: string) {
@@ -2406,12 +2545,7 @@ export function getTopSongs(
 }
 
 function ownerUsernameLookup(ownerIds: (number | null | undefined)[]) {
-  const names = new Map<number, string>();
-  for (const rawId of ownerIds) {
-    const id = Number(rawId);
-    if (!Number.isSafeInteger(id) || id <= 0 || names.has(id)) continue;
-    names.set(id, userOps.getUserById(id)?.username || "");
-  }
+  const names = userOps.getUsernamesByIds(ownerIds.map(Number));
   return (rawId: number | null | undefined) => names.get(Number(rawId)) || "";
 }
 
@@ -2424,13 +2558,15 @@ export function getSubsonicPlaylists(user: SubsonicUser) {
     ...userFlows.map((flow) => flow.ownerUserId),
     ...userStatic.map((playlist) => playlist.ownerUserId),
   ]);
-  const flowJobs = userFlows.map((flow) => visiblePlaylistJobs(flow));
-  const staticJobs = userStatic.map((playlist) =>
-    visiblePlaylistJobs(playlist, { includePending: true }),
+  const flowJobsById = downloadTracker.getDoneJobDurationsByPlaylistTypes(
+    userFlows.map((flow) => flow.id),
   );
+  const staticJobsById = staticPlaylistTrackSummaries(userStatic);
+  const flowJobs = userFlows.map((flow) => flowJobsById.get(flow.id) ?? []);
+  const staticJobs = userStatic.map((playlist) => staticJobsById.get(playlist.id) ?? []);
   const allJobIds = [...flowJobs, ...staticJobs].flatMap((jobs) => jobs.map((job) => job.id));
   const customArtwork = getCustomArtworkMap("playlist-track", allJobIds);
-  const latestChangedFor = (jobs: DownloadJob[]) => {
+  const latestChangedFor = (jobs: { id: string }[]) => {
     let latest = 0;
     for (const job of jobs) {
       const changed = customArtwork.get(String(job.id)) || 0;

@@ -3,7 +3,6 @@ import { getBrowserCaches, getBrowserStorage, getServiceWorker } from "../browse
 import { activeServer, HOSTED, updateActiveServer } from "../server.ts";
 import {
   clearBootBootstrap,
-  clearBootDiscoverHome,
   clearBootLibraryHome,
   clearBootResponses,
   consumeBootResponse,
@@ -20,14 +19,14 @@ const getDefaultApiBaseUrl = () => {
 export const API_BASE_URL = import.meta.env.VITE_API_URL || getDefaultApiBaseUrl();
 const REQUEST_TIMEOUT_MS = 30000;
 
-export interface ApiErrorBody {
+interface ApiErrorBody {
   message?: string;
   error?: string | Record<string, unknown>;
   code?: string;
   methods?: unknown;
 }
 
-export interface ApiErrorResponse {
+interface ApiErrorResponse {
   status: number;
   statusText: string;
   headers: Headers;
@@ -207,7 +206,6 @@ export const setStoredAuth = ({ token = "" }: { token?: string } = {}) => {
 export const clearAuthStorage = () => {
   clearBootBootstrap();
   clearBootLibraryHome();
-  clearBootDiscoverHome();
   clearBootResponses();
   if (HOSTED) return updateActiveServer({ token: "" });
   getBrowserStorage("session")?.removeItem(AUTH_TOKEN_KEY);

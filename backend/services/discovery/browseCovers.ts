@@ -5,15 +5,18 @@ import PQueue from "p-queue";
 import { resolveAurralDataDir } from "../../config/data-dir.ts";
 import { writePlaylistArtworkBuffer } from "../playlistArtwork.ts";
 import {
+  readPlaylistImageBuffer,
   renderPickedPlaylistCover,
   type PlaylistArtworkArtist,
 } from "../playlistArtworkGenerator.ts";
 import {
+  PLAYLIST_COVER_FONT,
   playlistCoverColorFor,
   playlistLayoutForMixId,
   renderPlaylistCover,
   type PlaylistCoverLayout,
 } from "../playlistCoverTemplates.ts";
+import type { PlaylistEdition } from "../providers/metadataMappers.ts";
 import type { BrowseProvider } from "../../../lib/browsePlaylists.ts";
 
 const COVER_DIR = path.join(resolveAurralDataDir(), "browse-covers");
@@ -24,20 +27,42 @@ export type BrowseCover = {
   layout: PlaylistCoverLayout;
   color: number;
   artist: PlaylistArtworkArtist | null;
+  image?: string | null;
 };
 
 const renders = new Map<string, Promise<string>>();
 const queue = new PQueue({ concurrency: 2 });
 
-export function browseCoverStyle(provider: BrowseProvider, id: string) {
-  const layout: PlaylistCoverLayout = provider === "mix" ? playlistLayoutForMixId(id) : "cover";
+export function browseCoverStyle(
+  provider: BrowseProvider,
+  id: string,
+  kind?: PlaylistEdition["kind"],
+) {
+  let layout: PlaylistCoverLayout = "cover";
+  if (provider === "mix") layout = playlistLayoutForMixId(id);
+  else if (kind === "decade" || kind === "year" || kind === "blend") layout = "poster";
+  else if (
+    kind === "essentials" ||
+    kind === "seasonal" ||
+    id.startsWith("more-like-") ||
+    id === "new-to-you"
+  )
+    layout = "portrait";
   return { layout, color: playlistCoverColorFor(`${provider}:${id}`) };
 }
 
-export const browseCoverKey = ({ title, layout, color, artist }: BrowseCover) =>
+export const browseCoverKey = ({ title, layout, color, artist, image }: BrowseCover) =>
   createHash("sha256")
     .update(
-      JSON.stringify([layout, color, title, artist?.artistName ?? "", artist?.artistMbid ?? ""]),
+      JSON.stringify([
+        PLAYLIST_COVER_FONT,
+        layout,
+        color,
+        title,
+        artist?.artistName ?? "",
+        artist?.artistMbid ?? "",
+        ...(image ? [image] : []),
+      ]),
     )
     .digest("hex")
     .slice(0, 20);
@@ -69,7 +94,14 @@ async function renderCover(cover: BrowseCover, file: string) {
         pick: { style: "artist", artistKey: artist.artistName.trim().toLowerCase(), color },
         layout,
       })
-    : await renderPlaylistCover({ title, color });
+    : await renderPlaylistCover({
+        title,
+        color,
+        layout,
+        imageBuffer: cover.image
+          ? await readPlaylistImageBuffer(cover.image).catch(() => null)
+          : null,
+      });
   await fs.mkdir(COVER_DIR, { recursive: true });
   await writePlaylistArtworkBuffer(buffer, file);
   await pruneCovers();

@@ -211,7 +211,12 @@ function runningPlugin(plugin: InstalledPlugin) {
   return state;
 }
 
-async function send(plugin: InstalledPlugin, request: PluginRequest, timeoutMs: number) {
+async function send(
+  plugin: InstalledPlugin,
+  request: PluginRequest,
+  timeoutMs: number,
+  stopOnTimeout: boolean,
+) {
   const state = runningPlugin(plugin);
   if (state.idle) clearTimeout(state.idle);
   const id = nextCallId++;
@@ -223,7 +228,7 @@ async function send(plugin: InstalledPlugin, request: PluginRequest, timeoutMs: 
       const timer = setTimeout(() => {
         state.pending.delete(id);
         reject(new BrokenPlugin(`didn't answer within ${Math.round(timeoutMs / 1000)} seconds`));
-        stopPlugin(plugin.id);
+        if (stopOnTimeout) stopPlugin(plugin.id);
       }, timeoutMs);
       state.pending.set(id, { resolve, reject, timer });
       state.child.send({ type: "call", id, ...request }, (error) => {
@@ -241,7 +246,11 @@ async function send(plugin: InstalledPlugin, request: PluginRequest, timeoutMs: 
 function recordFailure(
   plugin: InstalledPlugin,
   error: unknown,
-  { countFailures, logFailures }: { countFailures: boolean; logFailures: boolean },
+  {
+    countFailures,
+    logFailures,
+    recordError,
+  }: { countFailures: boolean; logFailures: boolean; recordError: boolean },
 ) {
   const broken = error instanceof BrokenPlugin;
   const thrown = error instanceof Error && !broken;
@@ -252,18 +261,20 @@ function recordFailure(
       version: plugin.manifest.version,
     });
   }
-  whenDatabaseFree(plugin, () => {
-    recordPluginError(plugin.id, message);
-    if (!broken || !countFailures) return;
-    const count = countBrokenCall(plugin.id);
-    if (count >= MAX_BROKEN_IN_A_ROW) {
-      stopPlugin(plugin.id);
-      disablePlugin(plugin.id, `${message}. Turned off after ${count} failures in a row.`);
-      logger.error(logCategory(plugin.id), `${plugin.manifest.name} was turned off`, {
-        reason: message,
-      });
-    }
-  });
+  if (recordError || (broken && countFailures)) {
+    whenDatabaseFree(plugin, () => {
+      if (recordError) recordPluginError(plugin.id, message);
+      if (!broken || !countFailures) return;
+      const count = countBrokenCall(plugin.id);
+      if (count >= MAX_BROKEN_IN_A_ROW) {
+        stopPlugin(plugin.id);
+        disablePlugin(plugin.id, `${message}. Turned off after ${count} failures in a row.`);
+        logger.error(logCategory(plugin.id), `${plugin.manifest.name} was turned off`, {
+          reason: message,
+        });
+      }
+    });
+  }
   return new PluginError(message);
 }
 
@@ -274,10 +285,10 @@ export async function callPlugin<Schema extends v.GenericSchema>(
   request: PluginRequest,
   output: Schema,
   timeoutMs: number,
-  { countFailures = true, logFailures = true } = {},
+  { countFailures = true, logFailures = true, recordError = true, stopOnTimeout = true } = {},
 ): Promise<v.InferOutput<Schema>> {
   try {
-    const value = await send(plugin, request, timeoutMs);
+    const value = await send(plugin, request, timeoutMs, stopOnTimeout);
     const parsed = v.safeParse(output, value);
     if (!parsed.success) {
       const [issue] = parsed.issues;
@@ -292,6 +303,6 @@ export async function callPlugin<Schema extends v.GenericSchema>(
     });
     return parsed.output;
   } catch (error) {
-    throw recordFailure(plugin, error, { countFailures, logFailures });
+    throw recordFailure(plugin, error, { countFailures, logFailures, recordError });
   }
 }

@@ -4,7 +4,7 @@ import type { AppSettings } from "../db/helpers/settings.ts";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { getNewsSettings, getTicketmasterApiKey } from "../services/apiClients/index.ts";
+import { getTicketmasterApiKey } from "../services/apiClients/index.ts";
 import { API_CONTRACT } from "../config/apiContract.ts";
 import { APP_VERSION } from "../config/constants.ts";
 import { wrappedSeason } from "../../lib/wrapped.ts";
@@ -244,10 +244,8 @@ type BootstrapPayload = {
   proxyLogoutUrl?: string | null;
   rootFolderConfigured?: boolean;
   ticketmasterConfigured?: boolean;
-  inboxEnabled?: boolean;
   wrapped?: { year: number; preview: boolean };
   lidarrConversion?: NonNullable<ReturnType<typeof pendingLidarrConversion>>;
-  newsConfigured?: boolean;
   metadataConfigured?: boolean;
   prowlarrConfigured?: boolean;
   ytdlpConfigured?: boolean;
@@ -263,7 +261,6 @@ type BootstrapPayload = {
 function applySignedInBootstrap(
   payload: BootstrapPayload,
   currentUser: NonNullable<ReturnType<typeof resolveRequestUser>>,
-  settings: ReturnType<typeof dbOps.getSettings>,
 ) {
   payload.user = {
     id: currentUser.id,
@@ -278,14 +275,17 @@ function applySignedInBootstrap(
   if (lidarrConversion) payload.lidarrConversion = lidarrConversion;
   payload.rootFolderConfigured = Boolean(resolveDownloadRoot());
   payload.ticketmasterConfigured = !!getTicketmasterApiKey();
-  payload.inboxEnabled = Object.values(settings.inbox).some(Boolean);
 }
 
-function buildBootstrapPayload(req: CredentialRequest) {
+function buildBootstrapPayload(
+  req: CredentialRequest,
+  resolvedUser?: ReturnType<typeof resolveRequestUser>,
+) {
   const settings = dbOps.getSettings();
   const onboardingDone = settings.onboardingComplete;
-  const authRequired = isAuthRequiredByConfig();
-  const currentUser = resolveRequestUser(req);
+  const currentUser = resolvedUser === undefined ? resolveRequestUser(req) : resolvedUser;
+  const authRequired =
+    onboardingDone && (Boolean(currentUser && currentUser.id > 0) || isAuthRequiredByConfig());
 
   const oidcInfo = getOidcBootstrapInfo();
   const payload: BootstrapPayload = {
@@ -312,19 +312,12 @@ function buildBootstrapPayload(req: CredentialRequest) {
     return payload;
   }
 
-  applySignedInBootstrap(payload, currentUser, settings);
-  const newsSettings = getNewsSettings();
-  payload.newsConfigured =
-    newsSettings.enabled &&
-    newsSettings.feeds.some(
-      (feed) =>
-        feed.enabled && (feed.group === "custom" || newsSettings.groups[feed.group] !== false),
-    );
+  applySignedInBootstrap(payload, currentUser);
   payload.metadataConfigured = !!settings.integrations.metadata?.baseUrl;
   payload.prowlarrConfigured = prowlarrClient.isConfigured();
   payload.ytdlpConfigured = getDownloadClient("ytdlp").isConfigured();
   payload.deemixConfigured = getDownloadClient("deemix").isConfigured();
-  payload.localNetworkBypass = getLocalNetworkBypassStatus(req);
+  payload.localNetworkBypass = getLocalNetworkBypassStatus(req, settings);
   payload.proxyLogoutUrl = process.env.AUTH_PROXY_LOGOUT_URL || null;
   const proxySession = issueProxySession(req);
   if (proxySession) payload.token = proxySession.token;
@@ -356,7 +349,7 @@ export default new Hono<AppEnv>()
       const settings = dbOps.getSettings();
       const credentials = requestCredentials(c);
       const currentUser = resolveRequestUser(credentials);
-      const payload: HealthResponse = buildBootstrapPayload(credentials);
+      const payload: HealthResponse = buildBootstrapPayload(credentials, currentUser);
       if (currentUser) {
         const artistCount = getCachedArtistCount();
         payload.library = {

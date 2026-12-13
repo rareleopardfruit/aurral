@@ -9,24 +9,14 @@ import {
   useMemo,
   type SyntheticEvent,
 } from "react";
-import {
-  Activity,
-  AudioWaveform,
-  Library,
-  Menu,
-  Sparkles,
-  Ticket,
-  type IconComponent,
-} from "./icons";
+import { AudioWaveform, Heart, Library, Menu, Sparkles, Ticket, type IconComponent } from "./icons";
 import { useAuth } from "../contexts/AuthContext";
-import { useDownloadWorkerActivity } from "../hooks/useDownloadWorkerActivity";
+import { usePlaylistStatusQuery } from "../hooks/usePlaylistStatusQuery";
 import { DEFAULT_SHOWS_FILTER } from "../navigation/showsNavConfig";
-import { DEFAULT_ACTIVITY_VIEW, buildActivityPath } from "../navigation/activityNavConfig";
 import { useSiteLogo } from "../hooks/useSiteLogo";
 import TooltipButton from "./TooltipButton";
 import SidebarPlaylists from "./SidebarPlaylists";
 
-const SidebarPlayer = lazy(() => import("./SidebarPlayer"));
 const SidebarStageBackdrop = lazy(() => import("./SidebarStageBackdrop"));
 import { useSectionNav } from "../navigation/useSectionNav.ts";
 import {
@@ -39,7 +29,6 @@ type SidebarProps = {
   mode: "hidden" | "icons" | "full";
   width?: number;
   onToggle: () => void;
-  onRestorePlayer: (() => void) | null;
 };
 
 type SidebarNavItem = {
@@ -49,11 +38,6 @@ type SidebarNavItem = {
   section?: string;
   permission?: string;
 };
-
-function resolveSidebarLinkAriaLabel(isIcons: boolean, label: string, showActivityDot: boolean) {
-  if (!isIcons) return undefined;
-  return showActivityDot ? `${label} (active)` : label;
-}
 
 function SidebarBrand({
   stageBackdropVariant,
@@ -94,13 +78,11 @@ function SidebarBrand({
 function SidebarNavList({
   navItems,
   isIcons,
-  hasReviewAlert,
   isNavItemActive,
   onPositionTooltip,
 }: {
   navItems: SidebarNavItem[];
   isIcons: boolean;
-  hasReviewAlert: boolean;
   isNavItemActive: (item: SidebarNavItem) => boolean;
   onPositionTooltip: (event: SyntheticEvent<HTMLElement>) => void;
 }) {
@@ -109,7 +91,6 @@ function SidebarNavList({
       {navItems.map((item) => {
         const Icon = item.icon;
         const active = isNavItemActive(item);
-        const showActivityDot = item.section === "activity" && hasReviewAlert;
 
         return (
           <div key={item.path} className={`sidebar-nav-group${active ? " is-active-row" : ""}`}>
@@ -124,24 +105,15 @@ function SidebarNavList({
               className={`sidebar-link ${
                 isIcons ? "sidebar-link--icons" : "sidebar-link--full"
               }${active ? " is-active" : ""}`}
-              aria-label={resolveSidebarLinkAriaLabel(isIcons, item.label, showActivityDot)}
+              aria-label={isIcons ? item.label : undefined}
               aria-current={active ? "page" : undefined}
             >
-              <span className="sidebar-link__icon-wrap">
-                <Icon className="sidebar-link__icon" aria-hidden="true" />
-                {showActivityDot ? (
-                  <span
-                    className="sidebar-link__activity sidebar-link__activity--review"
-                    aria-hidden="true"
-                  />
-                ) : null}
-              </span>
-              {!isIcons && (
-                <span className="sidebar-link__label">
-                  {item.label}
-                  {showActivityDot ? <span className="sr-only"> (active)</span> : null}
-                </span>
-              )}
+              <Icon
+                className="sidebar-link__icon"
+                aria-hidden="true"
+                fill={item.icon === Heart ? "currentColor" : "none"}
+              />
+              {!isIcons && <span className="sidebar-link__label">{item.label}</span>}
               {isIcons && <span className="sidebar-tooltip">{item.label}</span>}
             </RouteLink>
           </div>
@@ -191,31 +163,13 @@ function useSidebarStageBackdrop(userId: number | null | undefined) {
   return showStageBackdrop ? resolveSidebarStageBackdropVariant() : null;
 }
 
-function SidebarPlayerRestore({
-  iconsOnly,
-  onRestorePlayer,
-  onTooltip,
-}: {
-  iconsOnly: boolean;
-  onRestorePlayer: (() => void) | null;
-  onTooltip?: (event: SyntheticEvent<HTMLElement>) => void;
-}) {
-  if (!onRestorePlayer) return null;
-  return (
-    <div className="sidebar-player-group">
-      <Suspense fallback={null}>
-        <SidebarPlayer iconsOnly={iconsOnly} onRestore={onRestorePlayer} onTooltip={onTooltip} />
-      </Suspense>
-    </div>
-  );
-}
-
 function buildSidebarNavItems(
   ticketmasterConfigured: boolean,
   user: ReturnType<typeof useAuth>["user"],
 ) {
   const items: SidebarNavItem[] = [
     { path: "/", label: "Discover", icon: Sparkles, section: "discover" },
+    { path: "/favorites", label: "Favorites", icon: Heart, section: "favorites" },
     { path: "/library", label: "Library", icon: Library, section: "library" },
     { path: "/flows", label: "Flows", icon: AudioWaveform, permission: "accessPlaylists" },
     ...(ticketmasterConfigured
@@ -228,12 +182,6 @@ function buildSidebarNavItems(
           },
         ]
       : []),
-    {
-      path: buildActivityPath(DEFAULT_ACTIVITY_VIEW),
-      label: "Activity",
-      icon: Activity,
-      section: "activity",
-    },
   ];
   return items.filter(
     (item) =>
@@ -250,20 +198,17 @@ function isSidebarItemActive(
   return pathname === item.path || pathname.startsWith(`${item.path}/`);
 }
 
-const hasSidebarFlowAccess = (user: ReturnType<typeof useAuth>["user"]) =>
-  user?.role === "admin" || Boolean(user?.permissions.accessPlaylists);
-
 const isTicketmasterEnabled = (bootstrap: ReturnType<typeof useAuth>["bootstrap"]) =>
   bootstrap?.ticketmasterConfigured ?? true;
 
-function Sidebar({ mode, width = 208, onToggle, onRestorePlayer }: SidebarProps) {
+function Sidebar({ mode, width = 208, onToggle }: SidebarProps) {
   const location = useLocation();
-  const { user, bootstrap } = useAuth();
+  const { user, bootstrap, hasPermission } = useAuth();
   const logo = useSiteLogo();
   const stageBackdropVariant = useSidebarStageBackdrop(user?.id);
   const sectionId = useSectionNav()?.id;
-  const hasFlowAccess = hasSidebarFlowAccess(user);
-  const { hasReview: hasReviewAlert, status: playlistStatus } = useDownloadWorkerActivity({
+  const hasFlowAccess = hasPermission("accessPlaylists");
+  const { data: playlistStatus } = usePlaylistStatusQuery({
     enabled: hasFlowAccess,
   });
   const isDesktop = useSidebarDesktop();
@@ -310,24 +255,18 @@ function Sidebar({ mode, width = 208, onToggle, onRestorePlayer }: SidebarProps)
             <SidebarNavList
               navItems={navItems}
               isIcons={isIcons}
-              hasReviewAlert={hasReviewAlert}
               isNavItemActive={isNavItemActive}
               onPositionTooltip={positionSidebarTooltip}
             />
           </div>
 
-          <SidebarPlaylists
-            status={hasFlowAccess ? playlistStatus : undefined}
-            hasPlaylistAccess={hasFlowAccess}
-            iconsOnly={isIcons}
-            onTooltip={tooltipHandler}
-          />
-
-          <SidebarPlayerRestore
-            iconsOnly={isIcons}
-            onRestorePlayer={onRestorePlayer}
-            onTooltip={tooltipHandler}
-          />
+          {hasFlowAccess && (
+            <SidebarPlaylists
+              status={playlistStatus}
+              iconsOnly={isIcons}
+              onTooltip={tooltipHandler}
+            />
+          )}
         </div>
       </aside>
     </>

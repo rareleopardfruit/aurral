@@ -76,11 +76,14 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     fontconfig \
     fonts-dejavu-core \
     fonts-noto-color-emoji \
+    fonts-noto-cjk \
     python3 \
     ca-certificates \
     libjemalloc2 \
     tini \
     && rm -rf /var/lib/apt/lists/* \
+    && rm -f /usr/share/fonts/opentype/noto/NotoSerifCJK-*.ttc /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc \
+    && fc-cache -f \
     && groupadd --gid 1001 nodejs \
     && useradd --uid 1001 --gid nodejs --shell /usr/sbin/nologin --create-home nodejs \
     && mkdir -p /config \

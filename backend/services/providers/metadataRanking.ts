@@ -42,8 +42,17 @@ const UNDECOMPOSED_LETTERS: Record<string, string> = {
   ẞ: "SS",
 };
 
+export function hasNonAscii(value: string) {
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) > 127) return true;
+  }
+  return false;
+}
+
 export function foldDiacritics(value: unknown) {
-  return String(value || "")
+  const str = String(value || "");
+  if (!str || !hasNonAscii(str)) return str;
+  return str
     .normalize("NFD")
     .replace(/(\p{Script=Latin})\p{M}+/gu, "$1")
     .normalize("NFC")
@@ -51,7 +60,15 @@ export function foldDiacritics(value: unknown) {
 }
 
 function normalizeText(value: unknown) {
-  return foldDiacritics(String(value || "").normalize("NFKD"))
+  const str = String(value || "");
+  if (!str) return "";
+  if (!hasNonAscii(str)) {
+    return str
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+  }
+  return foldDiacritics(str.normalize("NFKD"))
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .replace(/\s+/g, " ")
@@ -62,7 +79,7 @@ export function getNormalizedText(value: unknown) {
   return normalizeText(value);
 }
 
-export const TITLE_STOP_WORDS = new Set([
+const TITLE_STOP_WORDS = new Set([
   "the",
   "a",
   "an",
@@ -266,7 +283,7 @@ export function listsEveryTrack(
   return listed > 0 && (!release?.trackCount || release.trackCount === listed);
 }
 
-export function runningOrder(release: { tracks?: Track[] } | null | undefined) {
+function runningOrder(release: { tracks?: Track[] } | null | undefined) {
   return tracksInOrder(release)
     .map((track) => getNormalizedText(track.title))
     .join("\n");
@@ -364,7 +381,7 @@ function contradictedLengthCount(releases: NormalizedRelease[], release: Normali
 
 // A release keeps the lengths it lists, and a length it lacks is the median
 // of its pressings' lengths.
-export function withPressingDurations(releases: Release[], release: Release) {
+function withPressingDurations(releases: Release[], release: Release) {
   const ordered = tracksInOrder(release);
   const lengths = pressingLengths(releases, release);
   return {

@@ -15,10 +15,26 @@ export const IMPORT_PROVIDER_LABELS = {
 
 export type NativeImportProvider = keyof typeof IMPORT_PROVIDER_LABELS;
 
-export const PLUGIN_IMPORT_PREFIX = "plugin:";
+const PLUGIN_IMPORT_PREFIX = "plugin:";
 
 export const isNativeImportProvider = (provider: unknown): provider is NativeImportProvider =>
   typeof provider === "string" && isOwnKey(IMPORT_PROVIDER_LABELS, provider);
 
 export const isImportProvider = (provider: string) =>
   isNativeImportProvider(provider) || provider.startsWith(PLUGIN_IMPORT_PREFIX);
+
+export function playlistSource(provider: string, externalId: string) {
+  if (provider === "plugin:deezer") {
+    const url = URL.parse(externalId);
+    const id =
+      url?.origin === "https://www.deezer.com" &&
+      /^\/playlist\/([1-9]\d*)$/.exec(url.pathname)?.[1];
+    if (id) return { provider: "deezer-playlist", externalId: id };
+  }
+  return { provider, externalId };
+}
+
+export function playlistSourceKey(provider: string, externalId: string) {
+  const source = playlistSource(provider, externalId);
+  return `${source.provider}:${source.externalId}`;
+}

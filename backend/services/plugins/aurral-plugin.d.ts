@@ -52,6 +52,13 @@ export interface Album {
   tracks: LibraryTrack[];
 }
 
+export interface AlbumGroup {
+  label?: string;
+  title: string;
+  detail?: string;
+  tracks: { trackId: number; title?: string; number?: string; artist?: string }[];
+}
+
 export interface Artist {
   id: number;
   name: string;
@@ -59,12 +66,18 @@ export interface Artist {
   albums: { id: number; title: string; mbid: string | null; year: number | null }[];
 }
 
-export type ActionAnswer = { message?: string } | void;
+export type ActionAnswer = {
+  message?: string;
+  links?: { title: string; url: string; subtitle?: string; timestamp?: number }[];
+  /** A public HTTP or HTTPS URL to open in a new tab. Foreground actions only. */
+  open?: string;
+} | void;
 
 export type PlaylistActionInput = Base & { user: User; playlist: Playlist };
 export type AlbumActionInput = Base & { user: User; album: Album };
 export type ArtistActionInput = Base & { user: User; artist: Artist };
 export type TrackActionInput = Base & { user: User; tracks: LibraryTrack[] };
+export type PlaylistsActionInput = Base & { user: User };
 
 export interface Events {
   "playlist.changed": { playlist: Playlist & { title: string } };
@@ -196,6 +209,7 @@ export interface DownloadSource {
 
 export interface ImportedPlaylist {
   name: string;
+  canonicalUrl?: string;
   artworkUrl?: string | null;
   tracks: {
     artist: string;
@@ -208,24 +222,32 @@ export interface ImportedPlaylist {
 
 type Answer<Value> = Value | Promise<Value>;
 
-export type ActionInput =
+type ActionTargetInput =
   | PlaylistActionInput
+  | PlaylistsActionInput
   | AlbumActionInput
   | ArtistActionInput
   | TrackActionInput;
+
+export type ActionInput = ActionTargetInput & { input?: string };
+export type SuggestInput = ActionTargetInput & { query: string };
 
 type ActionHandler = {
   handle(input: ActionInput): Answer<ActionAnswer>;
 }["handle"];
 
 export interface AurralPlugin {
-  test?(input: Base): Answer<ActionAnswer>;
+  test?(input: Base): Answer<{ message?: string } | void>;
   actions?: Record<string, ActionHandler>;
+  suggest?: Record<string, (input: SuggestInput) => Answer<string[]>>;
   events?: { [Name in keyof Events]?: (input: EventInput<Name>) => Answer<unknown> };
   downloadSource?: DownloadSource;
   importList?: { fetch(input: Base & { url: string }): Answer<ImportedPlaylist> };
   radio?(
     input: Base & { user: User; seed: { trackId: number }; count: number },
   ): Answer<{ trackIds: number[] } | null>;
+  albumGroups?(
+    input: Base & { user: User; album: Album },
+  ): Answer<{ tab: string; groups: AlbumGroup[] } | null>;
   scheduled?(input: Base): Answer<unknown>;
 }

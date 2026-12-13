@@ -24,14 +24,27 @@ import {
   PluginRequestError,
   removePlugin,
   runPluginAction,
+  suggestPluginActionInput,
   testPlugin,
   updatePlugin,
 } from "../services/plugins/pluginService.ts";
-import { setSafeMode } from "../services/plugins/pluginStore.ts";
+import { activePlugins, setSafeMode } from "../services/plugins/pluginStore.ts";
 import { listPluginImportLists } from "../services/plugins/pluginImportList.ts";
+import { hasAlbumGroupsPlugin, pluginAlbumGroups } from "../services/plugins/pluginAlbumGroups.ts";
+import { PLUGIN_ACTION_MAX_TRACKS } from "../../lib/pluginActions.ts";
 
 const pluginParam = v.object({ id: v.string() });
 const reference = v.union([v.pipe(v.string(), v.minLength(1)), v.number()]);
+const actionParam = v.object({ id: v.string(), action: v.string() });
+const actionTargetFields = {
+  playlistId: v.optional(v.pipe(v.string(), v.minLength(1))),
+  albumId: v.optional(reference),
+  artistId: v.optional(reference),
+  trackIds: v.optional(
+    v.pipe(v.array(reference), v.minLength(1), v.maxLength(PLUGIN_ACTION_MAX_TRACKS)),
+  ),
+};
+const actionText = v.pipe(v.string(), v.maxLength(2000));
 const httpsUrl = v.pipe(v.string(), v.trim(), v.url(), v.startsWith("https://"));
 
 async function answer<Env extends AppEnv, Path extends string, In extends Input, Result>(
@@ -61,8 +74,20 @@ export default new Hono<AppEnv>()
       return c.json({ safeMode: enabled }, 200);
     },
   )
-  .get("/actions", requireAuth, (c) => c.json({ actions: listPluginActions(c.var.user) }, 200))
+  .get("/actions", requireAuth, (c) => {
+    const plugins = activePlugins();
+    return c.json(
+      {
+        actions: listPluginActions(c.var.user, plugins),
+        albumGroups: hasAlbumGroupsPlugin(plugins),
+      },
+      200,
+    );
+  })
   .get("/import-lists", requireAuth, (c) => c.json({ importLists: listPluginImportLists() }, 200))
+  .get("/album-groups/:albumId", requireAuth, (c) =>
+    answer(c, () => pluginAlbumGroups(c.var.user, c.req.param("albumId"))),
+  )
   .get("/catalog", requireAuth, requireAdmin, (c) =>
     answer(c, () => fetchOfficialCatalog({ force: c.req.query("refresh") === "1" })),
   )
@@ -154,18 +179,20 @@ export default new Hono<AppEnv>()
   .post(
     "/:id/actions/:action",
     requireAuth,
-    validate("param", v.object({ id: v.string(), action: v.string() })),
-    validate(
-      "json",
-      v.object({
-        playlistId: v.optional(v.pipe(v.string(), v.minLength(1))),
-        albumId: v.optional(reference),
-        artistId: v.optional(reference),
-        trackIds: v.optional(v.pipe(v.array(reference), v.minLength(1), v.maxLength(500))),
-      }),
-    ),
+    validate("param", actionParam),
+    validate("json", v.object({ ...actionTargetFields, input: v.optional(actionText) })),
     (c) => {
       const { id, action } = c.req.valid("param");
       return answer(c, () => runPluginAction(c.var.user, id, action, c.req.valid("json")));
+    },
+  )
+  .post(
+    "/:id/actions/:action/suggest",
+    requireAuth,
+    validate("param", actionParam),
+    validate("json", v.object({ ...actionTargetFields, query: actionText })),
+    (c) => {
+      const { id, action } = c.req.valid("param");
+      return answer(c, () => suggestPluginActionInput(c.var.user, id, action, c.req.valid("json")));
     },
   );

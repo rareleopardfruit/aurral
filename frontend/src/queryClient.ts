@@ -1,9 +1,11 @@
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
-import type { ShelfScope } from "../../backend/services/importLists/deezerPlaylists.ts";
+import type { ShelfScope } from "../../lib/browsePlaylists.ts";
 
 type MaybeId = string | number | null | undefined;
 type MaybeText = string | null | undefined;
 type LibraryViewOptions = {
+  type?: string;
+  userId?: number;
   preview?: boolean;
   section?: string;
   pageIndex?: number;
@@ -46,30 +48,30 @@ export const queryClient = new QueryClient({
   },
 });
 
+const discoveryPlaylists = ["discovery", "playlists"] as const;
+
 export const queryKeys = {
   authBootstrap: ["auth", "bootstrap"],
   discovery: (userId: MaybeId): QueryKey => ["discovery", "home", userId || null],
   discoveryStatusPrefix: ["discovery", "status"],
+  discoveryPlaylists,
   discoveryStatus: (userId: MaybeId): QueryKey => ["discovery", "status", userId || null],
-  playlistShelf: (userId: MaybeId, scope?: ShelfScope): QueryKey =>
+  playlistShelf: (userId: MaybeId, scope?: ShelfScope, category?: string): QueryKey =>
     scope
-      ? ["discovery", "playlists", "shelf", userId || null, scope]
-      : ["discovery", "playlists", "shelf", userId || null],
+      ? [...discoveryPlaylists, "shelf", userId || null, scope, ...(category ? [category] : [])]
+      : [...discoveryPlaylists, "shelf", userId || null],
   communityPlaylists: (userId: MaybeId): QueryKey => [
-    "discovery",
-    "playlists",
+    ...discoveryPlaylists,
     "community",
     userId || null,
   ],
   madeForYou: (userId: MaybeId): QueryKey => [
-    "discovery",
-    "playlists",
+    ...discoveryPlaylists,
     "made-for-you",
     userId || null,
   ],
   browsePlaylist: (userId: MaybeId, provider: string, playlistId: MaybeId): QueryKey => [
-    "discovery",
-    "playlists",
+    ...discoveryPlaylists,
     "playlist",
     userId || null,
     provider,
@@ -94,7 +96,6 @@ export const queryKeys = {
     "activity-requests",
     userId || null,
   ],
-  inbox: (userId: MaybeId): QueryKey => ["inbox", userId || null],
   shareLinks: (userId: MaybeId): QueryKey => ["share-links", userId || null],
   lyrics: (track: Record<string, string | undefined>): QueryKey => ["lyrics", track],
   trackPulse: (lookup: Record<string, string | undefined> | null): QueryKey => [
@@ -103,7 +104,9 @@ export const queryKeys = {
   ],
   listeningHistory: (userId: MaybeId): QueryKey => ["auth", "listening-history", userId || null],
   libraryPrefix: ["library"],
+  catalogFavorites: ["library", "catalog-favorites"],
   libraryFavorites: ["library", "favorites"],
+  trackFavorites: ["library", "favorites", "tracks"],
   libraryAlbumsPrefix: ["library", "albums"],
   libraryArtist: (mbid: MaybeText): QueryKey => ["library", "artist", mbid || null],
   libraryMatches: (
@@ -133,7 +136,6 @@ export const queryKeys = {
     options,
   ],
   libraryLookup: (id: string): QueryKey => ["library", "lookup", id],
-  libraryArtistPlays: (artistId: string): QueryKey => ["library", "artist-plays", artistId],
   libraryLookupBatch: (ids: string[]): QueryKey => ["library", "lookup-batch", [...ids].sort()],
   libraryViewPrefix: LIBRARY_VIEW_QUERY_KEY,
   libraryPagePrefix: LIBRARY_PAGE_QUERY_KEY,
@@ -156,21 +158,12 @@ export const queryKeys = {
     zip || null,
     country || null,
   ],
-  recentlyAdded: (userId: MaybeId): QueryKey => ["library", "recently-added", userId || null],
   releases: (): QueryKey => ["library", "releases"],
-  recentReleases: (userId: MaybeId): QueryKey => ["library", "releases", "rail", userId || null],
   releaseFeed: (userId: MaybeId, when: string): QueryKey => [
     "library",
     "releases",
     when,
     userId || null,
-  ],
-  news: (userId: MaybeId, mode: string, limit: number): QueryKey => [
-    "news",
-    "library",
-    userId || null,
-    mode,
-    limit,
   ],
   playlistStatus: ["playlists", "status"],
   playlistsContaining: (track: object | null): QueryKey => ["playlists", "containing", track],
@@ -243,12 +236,12 @@ export const queryKeys = {
     options?: { q: string; page: number; sort: string; dir: string },
   ): QueryKey => ["artists", "archive", mbid || null, ...(options ? [options] : [])],
   artistPlaylists: (mbid: MaybeText, artistName: MaybeText): QueryKey => [
-    "artists",
-    "playlists",
+    ...discoveryPlaylists,
+    "artist",
     mbid || null,
     artistName || "",
   ],
-  artistPlaylistsPrefix: ["artists", "playlists"],
+  artistPlaylistsPrefix: [...discoveryPlaylists, "artist"],
   artistShows: (mbid: MaybeText, artistName: MaybeText): QueryKey => [
     "artists",
     "shows",
@@ -272,7 +265,7 @@ export const queryKeys = {
   ],
   searchUnified: (query: string, limit: number): QueryKey => ["search", "unified", query, limit],
   searchLibrary: (query: string, limit: number): QueryKey => ["search", "library", query, limit],
-  searchPlaylists: (query: string): QueryKey => ["search", "playlists", query],
+  searchPlaylists: (query: string): QueryKey => [...discoveryPlaylists, "search", query],
   searchLabels: (query: string): QueryKey => ["search", "labels", query],
   labelPrefix: ["label"],
   labelDetail: (mbid: MaybeText, type: string, sort: string): QueryKey => [
@@ -299,6 +292,7 @@ export const queryKeys = {
   pluginDevKeys: ["settings", "plugins", "dev-keys"],
   pluginImportLists: ["plugins", "import-lists"],
   pluginActions: (userId: MaybeId): QueryKey => ["plugins", "actions", userId || null],
+  pluginAlbumGroups: (albumId: MaybeId): QueryKey => ["plugins", "album-groups", albumId || null],
   apiKey: ["auth", "api-key"],
   myApiKey: (userId: MaybeId): QueryKey => ["users", "me", "api-key", userId || null],
   myBlend: (userId: MaybeId): QueryKey => ["users", "me", "blend", userId || null],

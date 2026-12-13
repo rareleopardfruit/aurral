@@ -20,6 +20,14 @@ const action = (target) => async (input) => {
     user: input.user,
     [target]: input[target] ?? input.tracks,
   });
+  if (target === "artist") {
+    const { name, mbid } = input.artist;
+    return { message: name, links: [{ title: name, url: `https://eden.test/artists/${mbid}` }] };
+  }
+  if (target === "album") {
+    const { title, mbid } = input.album;
+    return { message: title, open: `https://eden.test/releases/${mbid}` };
+  }
   return { message: `Eden Fixture noted the ${target}` };
 };
 
@@ -38,6 +46,16 @@ export default {
     album: action("album"),
     artist: action("artist"),
     track: action("track"),
+    async note(input) {
+      await note(input, "action:note", { user: input.user, input: input.input });
+      return { message: `Eden Fixture noted "${input.input}"` };
+    },
+  },
+  suggest: {
+    async note(input) {
+      await note(input, "suggest:note", { query: input.query });
+      return [`${input.query} from Eden`, `${input.query} again`];
+    },
   },
   events: {
     "playlist.changed": event("playlist.changed"),

@@ -108,19 +108,15 @@ export const scenarios: Scenario[] = [
   },
   {
     name: "favorites",
-    requests: () =>
-      (["artists", "albums", "tracks"] as const).map((kind) =>
-        library({
-          kind,
-          page: 1,
-          pageSize: 100,
-          sort: "favorited",
-          favorite: true,
-          ...(kind === "tracks" && { availableOnly: true }),
-        }),
-      ),
+    requests: () => ["/api/library/favorites/page?type=all&page=1&pageSize=100&direction=asc"],
   },
   { name: "search", requests: () => ["/api/search/library?q=perf%20track%20001&limit=20"] },
+  {
+    name: "track favorites",
+    requests: ({ trackId }) => [
+      `/api/library/favorites/tracks?ids=${trackId},${trackId + 1},${trackId + 2}`,
+    ],
+  },
   {
     name: "missing track Library file search",
     requests: ({ missingTrackJobId }) => [
@@ -147,7 +143,7 @@ export const scenarios: Scenario[] = [
     name: "discover artist",
     requests: () => [
       `/api/artists/${DISCOVER_ARTIST}?mode=discography&appearsOnLimit=24`,
-      `/api/artists/${DISCOVER_ARTIST}/playlists`,
+      `/api/artists/${DISCOVER_ARTIST}/playlists?catalog=aurral`,
       `/api/artists/${DISCOVER_ARTIST}/shows`,
       `/api/artists/${DISCOVER_ARTIST}/listening?artistName=${encodeURIComponent("Perf Artist 00001")}`,
       `/api/library/lookup/${DISCOVER_ARTIST}`,
@@ -156,6 +152,10 @@ export const scenarios: Scenario[] = [
   {
     name: "artist release archive",
     requests: () => [`/api/artists/${DISCOVER_ARTIST}/archive?page=2`],
+  },
+  {
+    name: "discover related artists",
+    requests: () => [`/api/discover/explore?seeds=${DISCOVER_ARTIST}`],
   },
   { name: "discover album", requests: () => [`/api/artists/release-group/${DISCOVER_ALBUM}`] },
   {
@@ -174,6 +174,19 @@ export const scenarios: Scenario[] = [
     name: "playlist tracks",
     requests: ({ playlistId }) => [`/api/playlists/jobs/${playlistId.slice("shared:".length)}`],
   },
+  { name: "activity panel", requests: () => ["/api/requests/overview"] },
+  {
+    name: "activity search",
+    requests: () => ["/api/requests/groups", "/api/requests/items?view=search&q=track"],
+  },
+  {
+    name: "activity management",
+    requests: () => [
+      "/api/requests/controls",
+      "/api/playlists/wanted/page?view=missing",
+      "/api/playlists/wanted/page?view=upgrades",
+    ],
+  },
   {
     name: "activity queue",
     requests: () => [
@@ -190,7 +203,10 @@ export const scenarios: Scenario[] = [
   { name: "friends", requests: () => ["/api/hub-link/friends"] },
   { name: "people on this server", requests: () => ["/api/people"] },
   { name: "person profile", requests: () => ["/api/people/mia"] },
-  { name: "community playlists", requests: () => ["/api/discover/playlists/community"] },
+  {
+    name: "community playlists",
+    requests: () => ["/api/discover/playlists/community?catalog=aurral"],
+  },
   { name: "aurral.org profile", requests: () => ["/api/hub-link/profiles/mia_k"] },
   { name: "subsonic getArtists", requests: () => ["/rest/getArtists"] },
   {
@@ -265,5 +281,64 @@ export const scenarios: Scenario[] = [
     name: "subsonic getSimilarSongs",
     random: true,
     requests: ({ trackId }) => [`/rest/getSimilarSongs?id=song:${trackId}&count=50`],
+  },
+  {
+    name: "discover recently added albums",
+    requests: () => [
+      library({
+        kind: "albums",
+        page: 1,
+        pageSize: 20,
+        sort: "newest",
+        source: "all",
+        compact: true,
+      }),
+    ],
+  },
+  {
+    name: "discover mixes and artists",
+    requests: () => [
+      "/api/discover",
+      "/api/discover/playlists/made-for-you",
+      "/api/discover/feedback",
+      "/api/discover/favorites",
+      "/api/discover/status",
+    ],
+  },
+  { name: "native playlists", requests: () => ["/api/discover/playlists?catalog=aurral"] },
+  {
+    name: "explore",
+    requests: () => ["/api/discover/playlists/explore"],
+  },
+  {
+    name: "genre channel",
+    requests: () => ["/api/discover/playlists/explore?category=genre-jazz"],
+  },
+  {
+    name: "playlist explorer",
+    requests: () => [
+      "/api/discover/playlists/directory",
+      "/api/discover/playlists?catalog=aurral&category=genre-jazz",
+    ],
+  },
+  {
+    name: "native playlist tracks",
+    requests: () => ["/api/discover/playlists/discovery/1960s-jazz"],
+  },
+  {
+    name: "decades",
+    requests: () => ["/api/discover/playlists/explore?category=decades"],
+  },
+  {
+    name: "decade channel",
+    requests: () => ["/api/discover/playlists/explore?category=decade-60s"],
+  },
+  {
+    name: "related playlists",
+    requests: () => ["/api/discover/playlists/explore?category=playlist-1960s-jazz"],
+  },
+  {
+    name: "native playlist search",
+    requests: () => ["/api/search/playlists?catalog=aurral&q=jazz"],
   },
 ];

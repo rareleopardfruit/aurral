@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import * as v from "valibot";
-import { dbOps } from "../../db/helpers/index.ts";
+import { isPublicUrl } from "../../../lib/publicUrl.ts";
 import type { RequestUser } from "../../middleware/requestUser.ts";
 import { logger } from "../logger.ts";
 import { websocketService } from "../websocketService.ts";
@@ -41,12 +41,38 @@ import {
 const ACTION_TIMEOUT_MS = 2 * 60_000;
 const BACKGROUND_ACTION_TIMEOUT_MS = 30 * 60_000;
 const TEST_TIMEOUT_MS = 30_000;
+const SUGGEST_TIMEOUT_MS = 10_000;
+const MAX_SUGGESTIONS = 10;
 const MAX_TEXT_SETTING = 2000;
 export { DEFAULT_PLUGIN_PRIORITY };
 
-export const messageResult = v.nullish(
-  v.looseObject({ message: v.optional(v.pipe(v.string(), v.maxLength(500))) }),
+const message = v.optional(v.pipe(v.string(), v.maxLength(500)));
+export const messageResult = v.nullish(v.looseObject({ message }));
+const safeUrl = v.pipe(
+  v.string(),
+  v.maxLength(2048),
+  v.check((value) => {
+    if (!isPublicUrl(value)) return false;
+    const url = new URL(value);
+    return !url.username && !url.password;
+  }),
 );
+const link = v.object({
+  title: v.pipe(v.string(), v.trim(), v.nonEmpty(), v.maxLength(300)),
+  url: safeUrl,
+  subtitle: v.optional(v.pipe(v.string(), v.maxLength(100))),
+  timestamp: v.optional(v.pipe(v.number(), v.safeInteger())),
+});
+export const actionResult = v.nullish(
+  v.object({
+    message,
+    links: v.optional(v.pipe(v.array(link), v.maxLength(20))),
+    open: v.optional(safeUrl),
+  }),
+);
+
+const MAX_SUGGESTION_LENGTH = 200;
+export const suggestionsResult = v.array(v.string());
 
 export class PluginRequestError extends Error {
   declare status: 400 | 403 | 404 | 409 | 502;
@@ -204,7 +230,6 @@ export async function removePlugin(id: string) {
   await fs.rm(pluginFolder(id), { recursive: true, force: true });
   await fs.rm(pluginDataFolder(id), { recursive: true, force: true });
   forgetPlugin(id);
-  dbOps.deleteInboxItemsBySourcePrefix("pluginUpdate", `${id}:`);
   logger.info(`plugin:${id}`, "Plugin removed");
 }
 
@@ -232,8 +257,8 @@ export async function testPlugin(id: string, { countFailures = true } = {}) {
 const canUse = (action: PluginManifest["actions"][number], user: RequestUser) =>
   !action.admin || user.role === "admin";
 
-export function listPluginActions(user: RequestUser) {
-  return activePlugins().flatMap((plugin) =>
+export function listPluginActions(user: RequestUser, plugins = activePlugins()) {
+  return plugins.flatMap((plugin) =>
     plugin.manifest.actions
       .filter((action) => canUse(action, user) && isCapabilityOn(plugin, `action:${action.id}`))
       .map((action) => ({
@@ -242,6 +267,7 @@ export function listPluginActions(user: RequestUser) {
         id: action.id,
         label: action.label,
         target: action.target,
+        input: action.input,
       })),
   );
 }
@@ -256,27 +282,31 @@ async function invokeAction(
     const result = await callPlugin(
       plugin,
       { path: `actions.${action.id}`, input },
-      messageResult,
+      actionResult,
       timeoutMs,
     );
-    return result?.message?.trim() || `${action.label} finished`;
+    return { ...result, message: result?.message?.trim() || `${action.label} finished` };
   } catch (error) {
     if (!(error instanceof PluginError)) throw error;
     throw new PluginRequestError(502, `${plugin.manifest.name}: ${error.message}`);
   }
 }
 
-export async function runPluginAction(
-  user: RequestUser,
-  pluginId: string,
-  actionId: string,
-  target: PluginActionTargetInput,
-) {
+function usableAction(user: RequestUser, pluginId: string, actionId: string) {
   const plugin = activePlugin(pluginId);
   const action = plugin?.manifest.actions.find((entry) => entry.id === actionId);
   if (!plugin || !action || !isCapabilityOn(plugin, `action:${action.id}`))
     throw new PluginRequestError(404, "Plugin action not found");
   if (!canUse(action, user)) throw new PluginRequestError(403, "Only admins can run this action");
+  return { plugin, action };
+}
+
+async function actionInput(
+  user: RequestUser,
+  plugin: InstalledPlugin,
+  action: PluginManifest["actions"][number],
+  target: PluginActionTargetInput,
+) {
   let context;
   try {
     context = await actionTarget(user, action.target, target);
@@ -284,15 +314,34 @@ export async function runPluginAction(
     if (error instanceof PluginTargetMissing) throw new PluginRequestError(404, error.message);
     throw error;
   }
-  const input = {
+  return {
     ...pluginInput(plugin),
     user: { id: user.id, username: user.username, role: user.role },
     ...context,
   };
-  if (!action.background)
-    return { message: await invokeAction(plugin, action, input, ACTION_TIMEOUT_MS) };
+}
+
+export async function runPluginAction(
+  user: RequestUser,
+  pluginId: string,
+  actionId: string,
+  { input: text, ...target }: PluginActionTargetInput & { input?: string },
+) {
+  const { plugin, action } = usableAction(user, pluginId, actionId);
+  const typed = text?.trim() ?? "";
+  if (action.input && !typed) throw new PluginRequestError(400, `Enter ${action.input.label}`);
+  const input = {
+    ...(await actionInput(user, plugin, action, target)),
+    ...(action.input && { input: typed }),
+  };
+  if (!action.background) {
+    const { message, links, open } = await invokeAction(plugin, action, input, ACTION_TIMEOUT_MS);
+    if (open) return { message, open };
+    if (links?.length) return { message, links, artistMbid: input.artist?.mbid };
+    return { message };
+  }
   invokeAction(plugin, action, input, BACKGROUND_ACTION_TIMEOUT_MS).then(
-    (message) => finishBackgroundAction(user, true, message),
+    ({ message }) => finishBackgroundAction(user, true, message),
     (error: unknown) =>
       finishBackgroundAction(
         user,
@@ -301,6 +350,35 @@ export async function runPluginAction(
       ),
   );
   return { message: `${action.label} started` };
+}
+
+export async function suggestPluginActionInput(
+  user: RequestUser,
+  pluginId: string,
+  actionId: string,
+  { query, ...target }: PluginActionTargetInput & { query: string },
+) {
+  const { plugin, action } = usableAction(user, pluginId, actionId);
+  if (!action.input?.suggest) throw new PluginRequestError(404, "Plugin action not found");
+  const typed = query.trim();
+  if (!typed) return { suggestions: [] };
+  const input = { ...(await actionInput(user, plugin, action, target)), query: typed };
+  try {
+    const found = await callPlugin(
+      plugin,
+      { path: `suggest.${action.id}`, input },
+      suggestionsResult,
+      SUGGEST_TIMEOUT_MS,
+      { countFailures: false, logFailures: false, recordError: false, stopOnTimeout: false },
+    );
+    const names = found
+      .map((name) => name.trim())
+      .filter((name) => name && name.length <= MAX_SUGGESTION_LENGTH);
+    return { suggestions: [...new Set(names)].slice(0, MAX_SUGGESTIONS) };
+  } catch (error) {
+    if (error instanceof PluginError) return { suggestions: [] };
+    throw error;
+  }
 }
 
 function finishBackgroundAction(user: RequestUser, ok: boolean, message: string) {

@@ -2,7 +2,8 @@ import type { MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react"
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, Plus, Trash2 } from "./icons";
+import { trackAddLabel } from "../utils/trackDownloadLabel";
+import { ChevronRight, Download, Plus } from "./icons";
 import type { IconComponent } from "./icons";
 import AddActionButton from "./AddActionButton";
 import { useActiveDownloads } from "../hooks/useActiveDownloads";
@@ -44,9 +45,9 @@ export type PlaylistSelection =
   | { mode: "new"; name: string }
   | { mode: "existing"; playlistId: string };
 
-export type PlaylistRemoval = { playlistId: string; jobId: string };
+type PlaylistRemoval = { playlistId: string; jobId: string };
 
-export type QueueMenuItem = {
+type QueueMenuItem = {
   id: string;
   label: string;
   icon: IconComponent;
@@ -245,7 +246,7 @@ const SUBMENU_DEFAULTS = {
   isOpen: false,
 };
 
-export function TrackPlaylistSubmenu(rawProps: TrackPlaylistSubmenuProps) {
+function TrackPlaylistSubmenu(rawProps: TrackPlaylistSubmenuProps) {
   const {
     label,
     icon: Icon,
@@ -321,95 +322,6 @@ export function TrackPlaylistSubmenu(rawProps: TrackPlaylistSubmenuProps) {
   );
 }
 
-type TrackPlaylistRemoveSubmenuProps = {
-  track?: PlaylistTrackIdentity | null;
-  playlists?: SharedPlaylist[];
-  saving?: boolean;
-  error?: string;
-  onSelect?: (removal: PlaylistRemoval) => void | Promise<void>;
-  onClose?: () => void;
-  toggleOnClick?: boolean;
-  isOpen?: boolean;
-  onToggle?: () => void;
-};
-
-const REMOVE_SUBMENU_DEFAULTS = {
-  track: null as PlaylistTrackIdentity | null,
-  playlists: [] as SharedPlaylist[],
-  saving: false,
-  error: "",
-  toggleOnClick: false,
-  isOpen: false,
-};
-
-export function TrackPlaylistRemoveSubmenu(rawProps: TrackPlaylistRemoveSubmenuProps) {
-  const { track, playlists, saving, error, onSelect, onClose, toggleOnClick, isOpen, onToggle } = {
-    ...REMOVE_SUBMENU_DEFAULTS,
-    ...rawProps,
-  };
-  const [internalOpen, setInternalOpen] = useState(false);
-  const submenuOpen = typeof onToggle === "function" ? isOpen : internalOpen;
-  const { data: containing } = useQuery(
-    playlistsContainingQueryOptions(normalizeTrackForSharedIdentity(track)),
-  );
-  const hidden = useHiddenPlaylistTracks();
-  const removablePlaylists = playlists.flatMap((playlist) => {
-    if (playlist.importSource?.syncEnabled === true) return [];
-    const jobId = containing?.get(playlist.id);
-    return jobId && !hidden.get(playlist.id)?.has(jobId) ? [{ playlist, jobId }] : [];
-  });
-
-  if (!removablePlaylists.length) return null;
-
-  const handleSelect = async (playlistId: string, jobId: string) => {
-    await onSelect?.({ playlistId, jobId });
-    onClose?.();
-  };
-
-  const openVisible = toggleOnClick && submenuOpen;
-
-  return (
-    <div className={`artist-menu-submenu${openVisible ? " is-open" : ""}`}>
-      <button
-        type="button"
-        className="artist-menu-item artist-menu-submenu__trigger"
-        role="menuitem"
-        aria-expanded={toggleOnClick ? submenuOpen : undefined}
-        onClick={(event) => {
-          event.stopPropagation();
-          if (toggleOnClick) {
-            if (onToggle) onToggle();
-            else setInternalOpen((value) => !value);
-          }
-        }}
-      >
-        <span className="artist-menu-item__main">
-          <Trash2 className="artist-icon-sm" />
-          Remove from playlist
-        </span>
-        <ChevronRight
-          className={`artist-icon-sm${openVisible ? " artist-chevron--open" : ""}`}
-          aria-hidden="true"
-        />
-      </button>
-      <div className="artist-menu-submenu__panel">
-        {removablePlaylists.map(({ playlist, jobId }) => (
-          <button
-            type="button"
-            className="artist-menu-item artist-menu-item--danger"
-            key={playlist.id}
-            onClick={() => handleSelect(playlist.id, jobId)}
-            disabled={saving}
-          >
-            {playlist.name}
-          </button>
-        ))}
-        {error ? <div className="artist-error-text">{error}</div> : null}
-      </div>
-    </div>
-  );
-}
-
 type TrackPlaylistMenuProps = TrackPlaylistPickerProps & {
   disabled?: boolean;
   triggerLabel?: string;
@@ -431,7 +343,7 @@ function resolveKebabTriggerLabel(
   if (hasQueueItems) {
     return hasLibraryAction ? "Add to queue, library, or playlist" : "Add to queue or playlist";
   }
-  return hasLibraryAction ? "Add to library or playlist" : triggerLabel;
+  return hasLibraryAction ? "Add to Library or playlist" : triggerLabel;
 }
 
 function TrackPlaylistMenuTrigger({
@@ -583,9 +495,9 @@ function TrackPlaylistKebabPanel({
             {downloading ? (
               <DotLoader size="xs" label={null} />
             ) : (
-              <Plus className="artist-icon-sm" />
+              <Download className="artist-icon-sm" />
             )}
-            {downloading ? "Downloading…" : "Add to library"}
+            {trackAddLabel(downloading, librarySaving)}
           </span>
         </button>
       ) : null}

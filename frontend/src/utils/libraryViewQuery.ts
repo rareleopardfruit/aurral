@@ -44,7 +44,6 @@ const SORTS = [
 const ARTIST_SORTS = SORTS.filter((sort) => sort.value !== "artist");
 
 const LIBRARY_SORT_OPTIONS: Partial<Record<LibraryViewId, SelectOption<string>[]>> = {
-  favorites: [{ value: "favorited", label: "Date favorited" }, ...SORTS],
   albums: SORTS,
   tracks: SORTS,
   artists: ARTIST_SORTS,
@@ -57,18 +56,19 @@ export const librarySortOptions = (section: LibraryViewId) => LIBRARY_SORT_OPTIO
 export const libraryDefaultSort = (section: LibraryViewId) =>
   librarySortOptions(section)[0]?.value ?? "name";
 
-type LibraryChoice = "sort" | "view";
+type LibraryChoice = "sort" | "view" | "dir";
+type LibraryChoiceSection = LibraryViewId | "favorites";
 
 const libraryChoiceKey = (
   userId: number | null | undefined,
   choice: LibraryChoice,
-  section: LibraryViewId,
+  section: LibraryChoiceSection,
 ) => serverScoped(`library-${choice}:${section}:${userId ?? "anonymous"}`);
 
 export function readLibraryChoice(
   userId: number | null | undefined,
   choice: LibraryChoice,
-  section: LibraryViewId,
+  section: LibraryChoiceSection,
 ) {
   try {
     return window.localStorage.getItem(libraryChoiceKey(userId, choice, section));
@@ -80,12 +80,18 @@ export function readLibraryChoice(
 export function rememberLibraryChoice(
   userId: number | null | undefined,
   choice: LibraryChoice,
-  section: LibraryViewId,
+  section: LibraryChoiceSection,
   value: string,
 ) {
   try {
     window.localStorage.setItem(libraryChoiceKey(userId, choice, section), value);
   } catch {}
+}
+
+export function favoriteListParams(params: URLSearchParams, userId: number | undefined) {
+  const direction = params.get("dir") ?? readLibraryChoice(userId, "dir", "favorites");
+  const view = params.get("view") ?? readLibraryChoice(userId, "view", "favorites");
+  return { direction: direction === "desc" ? "desc" : "asc", grid: view === "grid" } as const;
 }
 
 // The address names the view when it carries one; otherwise the view the user last chose applies.
@@ -104,7 +110,17 @@ export const LIBRARY_STATUS_OPTIONS: SelectOption<"" | LibraryStatus>[] = [
 ];
 
 const HOME_RAIL_SIZE = 20;
-const ARTIST_TOP_TRACKS = 10;
+export const ARTIST_TRACK_LIMIT = 5;
+
+const artistTopTracksParams = (artistId: string) =>
+  ({
+    kind: "tracks",
+    artistId,
+    page: 1,
+    pageSize: ARTIST_TRACK_LIMIT,
+    sort: "plays",
+    availableOnly: true,
+  }) as const;
 
 export const HOME_ALBUM_RAILS = [
   { title: "Most played", sort: "plays", path: "/library/albums?sort=plays" },
@@ -192,7 +208,7 @@ const FAVORITE_KIND_MAP = {
   tracks: "song",
 } as const;
 
-const favoriteIdsFromPages = (pages: LibraryPage[]) =>
+export const favoriteIdsFromPages = (pages: LibraryPage[]) =>
   new Set(
     (["artists", "albums", "tracks"] as const).flatMap((kind) =>
       pages
@@ -231,7 +247,6 @@ const fetchLibraryPages = async (
   {
     section,
     albumId,
-    artistId,
     pageIndex,
     pageSize: listPageSize = LIBRARY_PAGE_SIZE,
     query,
@@ -261,26 +276,6 @@ const fetchLibraryPages = async (
       { signal },
     );
   }
-  if (artistId) {
-    return Promise.all([
-      fetchLibraryPage({ kind: "albums", artistId, page: 1, pageSize }, { signal }),
-      fetchLibraryPage(
-        { kind: "tracks", artistId, page: 1, pageSize, availableOnly: true },
-        { signal },
-      ),
-      fetchLibraryPage(
-        {
-          kind: "tracks",
-          artistId,
-          page: 1,
-          pageSize: ARTIST_TOP_TRACKS,
-          sort: "plays",
-          availableOnly: true,
-        },
-        { signal },
-      ),
-    ]);
-  }
   if (section === "home") {
     return Promise.all([
       ...HOME_ALBUM_RAILS.map((rail) =>
@@ -309,28 +304,6 @@ const fetchLibraryPages = async (
       ),
     ]);
   }
-  if (section === "favorites") {
-    return Promise.all(
-      (["artists", "albums", "tracks"] as const).map((kind) =>
-        fetchLibraryPage(
-          {
-            kind,
-            page: pageIndex,
-            pageSize: listPageSize,
-            query,
-            genre,
-            status,
-            sort,
-            direction,
-            source: sourceParam,
-            favorite: true,
-            availableOnly: kind === "tracks" ? true : undefined,
-          },
-          { signal },
-        ),
-      ),
-    );
-  }
   return fetchLibraryPage(
     {
       kind: tab,
@@ -355,11 +328,39 @@ export type LibraryViewLibrary = ReturnType<typeof normalizeLibraryPages>;
 
 export type LibraryViewData = {
   homeData?: LibraryHomeResponse;
+  artistTracks?: { total: number; trackIds: number[]; mostPlayed: boolean };
   nextData?: LibraryPageResponse | LibraryPageResponse[];
   pageResults?: (LibraryPage & { total?: number })[];
   library?: LibraryViewLibrary;
   favoriteIds?: Set<string>;
 };
+
+async function fetchLibraryArtistView(
+  artistId: string,
+  signal: AbortSignal,
+): Promise<LibraryViewData> {
+  const pageSize = LIBRARY_PAGE_SIZE;
+  const pages = await Promise.all([
+    fetchLibraryPage({ kind: "albums", artistId, page: 1, pageSize }, { signal }),
+    fetchLibraryPage(
+      { kind: "tracks", artistId, page: 1, pageSize, availableOnly: true },
+      { signal },
+    ),
+    fetchLibraryPage(artistTopTracksParams(artistId), { signal }),
+  ]);
+  const [, available, mostPlayed] = pages;
+  return {
+    library: normalizeLibraryPages(pages),
+    favoriteIds: favoriteIdsFromPages(pages),
+    artistTracks: {
+      total: available.total,
+      mostPlayed: mostPlayed.tracks.length > 0,
+      trackIds: (mostPlayed.tracks.length ? mostPlayed.tracks : available.tracks)
+        .slice(0, ARTIST_TRACK_LIMIT)
+        .map((track) => track.id),
+    },
+  };
+}
 
 const finishLibraryHomeView = (home: LibraryHomeResponse): LibraryViewData => {
   const library: LibraryViewLibrary = {
@@ -443,7 +444,8 @@ export function libraryViewQueryOptions(input: LibraryViewQueryInput = {}) {
         );
         return finishLibraryHomeView(home);
       }
-      const needsGenres = !view.albumId && !view.artistId;
+      if (view.artistId) return fetchLibraryArtistView(view.artistId, signal);
+      const needsGenres = !view.albumId;
       const [nextData, genres] = await Promise.all([
         fetchLibraryPages(view, signal),
         needsGenres

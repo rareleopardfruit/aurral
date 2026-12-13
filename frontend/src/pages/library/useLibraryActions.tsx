@@ -1,5 +1,5 @@
 import { trackLibraryRescan } from "./libraryRescans.ts";
-import { lazy, Suspense, useCallback, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useMemo, useState } from "react";
 import { parseResponse } from "hono/client";
 import {
   Download,
@@ -9,11 +9,8 @@ import {
   Fingerprint,
   ImagePlus,
   Info,
-  ListEnd,
-  ListStart,
   Music,
   Plus,
-  Radio,
   RefreshCw,
   ScanSearch,
   Search,
@@ -29,9 +26,10 @@ import { DotLoader } from "../../components/DotLoader";
 import { FriendSourceDot } from "../../components/FriendSourceDot";
 import TooltipButton from "../../components/TooltipButton";
 import type { TrackListRow } from "../../components/TrackList";
+import type { MusicMenu } from "../../components/MusicItemMenu";
+import { trackCountLabel } from "../../utils/playlistTrackChanges.ts";
 import { useAuth } from "../../contexts/AuthContext";
 import { useAudioQueue } from "../../contexts/audioQueueContext";
-import { useLounge } from "../../contexts/LoungeContext";
 import type { LibraryQueueSpec } from "../../utils/audioQueue";
 import { useToast } from "../../contexts/ToastContext";
 import { useLibraryShareAction } from "../../hooks/useShareAction";
@@ -44,7 +42,7 @@ import {
   useConnectedFriendLibraries,
   useCopyFromFriend,
 } from "../../hooks/useFriendLibraries.ts";
-import { useQueueTrackActions, useStartRadio } from "../../hooks/useQueueTrackActions";
+import { useQueueTrackActions, useCollectionQueueItems } from "../../hooks/useQueueTrackActions";
 import type { RadioSeed } from "../../utils/audioQueue";
 import { usePlaylistBulkActions } from "../../contexts/PlaylistBulkActions.ts";
 import { libraryClient } from "../../utils/api/clients/library.ts";
@@ -65,11 +63,10 @@ import {
   reSearchLibraryTrack,
   reSearchLibraryAlbum,
   updateLibraryArtist,
-  updateLibraryFavorites,
   type MonitoringResult,
   type CustomArtworkResult,
 } from "../../utils/api/endpoints/library.ts";
-import { buildAuthenticatedApiUrl } from "../../utils/api/core.ts";
+import { buildPlayableLibraryTrack, fetchAlbumTracks } from "./albumPlayback.ts";
 import {
   type LibraryAlbum,
   type LibraryArtist,
@@ -126,7 +123,7 @@ const TrackMatchModal = lazy(() =>
 );
 const ManualMissingSearchModal = lazy(() => import("../activity/ManualMissingSearchModal.tsx"));
 import { usePluginActions } from "../../hooks/usePluginActions.ts";
-import { showFavoriteRemoved } from "../../utils/favoriteUndo.ts";
+import { useLibraryFavorite } from "../../hooks/useLibraryFavorite";
 import { libraryAlbumPath as albumLink } from "../../../../lib/albumPath.ts";
 import { albumTrackArtist } from "../../../../lib/artistCredit.ts";
 import {
@@ -146,7 +143,10 @@ import {
   buildStaticPlaylistTrackPayload,
   reserveUniquePlaylistName,
 } from "../../utils/staticPlaylists.ts";
-import { trackDownloadActionLabel } from "../../utils/trackDownloadLabel.ts";
+import {
+  formatTrackDownloadMessage,
+  trackDownloadActionLabel,
+} from "../../utils/trackDownloadLabel.ts";
 
 type LibraryInfoState = LibraryTarget & {
   artist?: LibraryArtist | null;
@@ -187,12 +187,6 @@ const trackArtistMbid = (
   artist: LibraryArtist | null | undefined,
 ) => resolveTrackArtistIdentity(track, album, artist).artistMbid;
 
-const trackLibraryArtistId = (
-  track: LibraryTrack,
-  album: LibraryAlbum | null | undefined,
-  artist: LibraryArtist | null | undefined,
-) => resolveTrackArtistIdentity(track, album, artist).libraryArtistId;
-
 const hasAurralTrackFile = (track: LibraryTrack) =>
   track.files.some((file) => file.source === "aurral");
 
@@ -218,18 +212,6 @@ const resolveTrackCommonMeta = (
   releaseYear: yearOf(album?.releaseDate),
   durationMs: trackDurationMs(track),
 });
-
-const buildPlaylistPayloadForTrack = (
-  track: LibraryPageTrack,
-  album: LibraryAlbum | null | undefined,
-  artist: LibraryArtist | null | undefined,
-) =>
-  buildStaticPlaylistTrackPayload({
-    ...resolveTrackCommonMeta(track, album, artist),
-    albumName: album?.title || "",
-    libraryTrackId: parseNumericTrackId(track.id),
-    libraryAlbumId: album?.id ?? null,
-  });
 
 const resolveTrackRelation = (track: LibraryPageTrack, album: LibraryAlbum | null | undefined) =>
   track.albums.find((entry) => String(entry.albumId) === String(album?.id));
@@ -289,93 +271,17 @@ function formatRemovalSuccessMessage(
     return "Artist deleted";
   }
   if (removal.kind === "album") return "Album deleted";
-  return trackHasFile ? "Track deleted" : "Track removed from library";
+  return trackHasFile ? "Track deleted" : "Track removed from Library";
 }
 
-function formatTrackDownloadMessage(
-  trackName: string,
-  result: { alreadyOwned?: boolean; queued?: boolean },
-) {
-  if (result.alreadyOwned) return `${trackName} is already in your library`;
-  if (result.queued) return `Queued ${trackName} for your library`;
-  return `Added ${trackName} to your library`;
-}
-
-function resolveLibraryStreamUrl(
-  file: ReturnType<typeof firstAvailableFile>,
-  album: LibraryAlbum | null | undefined,
-  trackId: string | number,
-) {
-  if (file?.previewUrl) return file.previewUrl;
-  if (!file || !album) return "";
-  return buildAuthenticatedApiUrl(
-    `/library/stream/${encodeURIComponent(album.id)}/${encodeURIComponent(trackId)}`,
-  );
-}
-
-function buildPlayableTrackIdentity(
-  track: LibraryPageTrack,
-  album: LibraryAlbum | null | undefined,
-  artist: LibraryArtist | null | undefined,
-  file: ReturnType<typeof firstAvailableFile>,
-) {
-  const hasStreamRef = Boolean(file && album);
+function managementItem(items: LibraryMenuItem[]): LibraryMenuItem | undefined {
+  if (items.length <= 1) return items[0];
   return {
-    artistMbid: trackArtistMbid(track, album, artist),
-    albumMbid: album?.releaseGroupMbid || album?.mbid || null,
-    trackMbid: track.mbid || null,
-    libraryTrackId: hasStreamRef ? track.id : null,
-    libraryAlbumId: hasStreamRef && album ? album.id : null,
-    libraryArtistId: trackLibraryArtistId(track, album, artist),
+    id: "manage",
+    label: "Manage",
+    icon: SlidersHorizontal,
+    submenuItems: items,
   };
-}
-
-function resolvePlayableDisplayMeta(
-  track: LibraryPageTrack,
-  album: LibraryAlbum | null | undefined,
-  artist: LibraryArtist | null | undefined,
-) {
-  return {
-    artist: track.artistName || artist?.name || "Unknown Artist",
-    album: album?.title || track.albumName || "Unknown Album",
-    artwork: track.artworkUrl || album?.coverUrl || "",
-    artworkSource: track.artworkUrl ? "track" : "album",
-  };
-}
-
-function buildPlayableLibraryTrack(
-  track: LibraryPageTrack,
-  album: LibraryAlbum | null | undefined,
-  artist: LibraryArtist | null | undefined,
-) {
-  const file = firstAvailableFile(track, album?.id);
-  return {
-    id: track.id,
-    title: track.title,
-    ...resolvePlayableDisplayMeta(track, album, artist),
-    src: resolveLibraryStreamUrl(file, album, track.id),
-    streamFormat: file?.format || null,
-    quality: file?.quality || null,
-    ...buildPlayableTrackIdentity(track, album, artist, file),
-    durationMs: Number(track.durationMs || file?.durationMs || 0) || null,
-    recordHistory: true,
-  };
-}
-
-function applyFavoriteSetChange(current: Set<string>, ids: string[], starred: boolean) {
-  const next = new Set(current);
-  for (const favorite of ids) {
-    if (starred) next.add(favorite);
-    else next.delete(favorite);
-  }
-  return next;
-}
-
-function formatFavoriteErrorMessage(nextStarred: boolean, name: string, requestError: unknown) {
-  const verb = nextStarred ? "add" : "remove";
-  const prep = nextStarred ? "to" : "from";
-  const detail = getApiErrorText(requestError, "message") || "Try again.";
-  return `Could not ${verb} ${name || "this item"} ${prep} favorites. Nothing changed. ${detail}`;
 }
 
 function formatAlbumMatchMessage(
@@ -459,8 +365,6 @@ type LibraryData = LibraryViewLibrary;
 
 type LibraryViewQueryKey = ReturnType<typeof libraryViewQueryOptions>["queryKey"];
 
-const pageSize = LIBRARY_PAGE_SIZE;
-
 type PlaylistTrackPayload = ReturnType<typeof buildStaticPlaylistTrackPayload>;
 
 export const LIBRARY_SOURCE = { type: "native-library", id: "library", label: "Library" };
@@ -484,13 +388,13 @@ export function useLibraryActions({
 }) {
   const previewQuery = forcePreview ? "?preview=1" : "";
   const { hasPermission, user } = useAuth();
-  const toast = useToast();
   const shareLibrary = useLibraryShareAction();
   const pluginActions = usePluginActions();
   const pluginMenuItems: typeof pluginActions = (target, input) =>
     isPreviewLibrary ? [] : pluginActions(target, input);
-  const { showError, showInfo, showSuccess } = toast;
+  const { showError, showInfo, showSuccess } = useToast();
   const {
+    canUsePlaylists,
     staticPlaylists,
     setStaticPlaylists,
     playlistsLoading,
@@ -512,24 +416,36 @@ export function useLibraryActions({
     matchesSource,
     updateQueueArtwork,
   } = useAudioQueue();
-  const { lounge, role: loungeRole } = useLounge();
   const isRunning = isPlaying || isStarting;
   const getQueueItems = useQueueTrackActions();
-  const startRadio = useStartRadio();
+  const queueItemsFor = useCollectionQueueItems();
   const { byId: connectedFriendsById } = useConnectedFriendLibraries(!isPreviewLibrary);
   const { busyKey: friendCopyBusyKey, copyFromFriend } = useCopyFromFriend();
 
-  const [pendingFavorite, setPendingFavorite] = useState<string | null>(null);
-  const favoriteMutationInFlightRef = useRef(false);
+  const favoriteAction = useLibraryFavorite({ demo: isPreviewLibrary, fromLibrary: true });
 
   const [playlistSavingKey, setPlaylistSavingKey] = useState("");
   const [trackDownloadStates, setTrackDownloadStates] = useState<
     Record<string, TrackDownloadState>
   >({});
-  const [albumResearchStates, setAlbumResearchStates] = useState<Record<string, boolean>>({});
-  const [albumTagRefreshStates, setAlbumTagRefreshStates] = useState<Record<string, boolean>>({});
-  const [artistTagRefreshStates, setArtistTagRefreshStates] = useState<Record<string, boolean>>({});
-  const [trackResearchStates, setTrackResearchStates] = useState<Record<string, boolean>>({});
+  const [busyActions, setBusyActions] = useState<ReadonlySet<string>>(() => new Set());
+  const runBusyAction = useCallback(
+    async (key: string, fallbackError: string, task: () => Promise<void>) => {
+      setBusyActions((current) => new Set(current).add(key));
+      try {
+        await task();
+      } catch (requestError) {
+        showError(getApiErrorMessage(requestError, fallbackError));
+      } finally {
+        setBusyActions((current) => {
+          const next = new Set(current);
+          next.delete(key);
+          return next;
+        });
+      }
+    },
+    [showError],
+  );
   const [manualReplacement, setManualReplacement] = useState<ManualSearchJob | null>(null);
   const [libraryRemoval, setLibraryRemoval] = useState<LibraryRemoval | null>(null);
   const [libraryInfo, setLibraryInfo] = useState<LibraryInfoState | null>(null);
@@ -558,21 +474,6 @@ export function useLibraryActions({
     },
     [forcePreview, libraryQueryKey],
   );
-  const setFavoriteIds = useCallback(
-    (updater: Set<string> | ((current: Set<string>) => Set<string>)) => {
-      queryClient.setQueryData(libraryQueryKey, (current) => {
-        if (!current && !forcePreview) return current;
-        const previous =
-          current?.favoriteIds ||
-          (forcePreview ? new Set(libraryPreviewFavorites) : new Set<string>());
-        const next = typeof updater === "function" ? updater(previous) : updater;
-        if (current && next === previous) return current;
-        return { ...(current || {}), favoriteIds: next };
-      });
-    },
-    [forcePreview, libraryQueryKey],
-  );
-
   const artistsById = useMemo(
     () => new Map(library.artists.map((artist) => [String(artist.id), artist])),
     [library.artists],
@@ -594,38 +495,7 @@ export function useLibraryActions({
   const loadAlbumTracks = useCallback(
     async (album: LibraryAlbum | null | undefined) => {
       if (!album?.id) return [];
-      const releaseGroupMbid = album.releaseGroupMbid || null;
-      const result = await queryClient.fetchQuery({
-        queryKey: queryKeys.libraryAlbumTracks(String(album.id), releaseGroupMbid),
-        queryFn: async ({ signal }) => {
-          const pages = [];
-          for (let number = 1; ; number += 1) {
-            const page = await getLibraryPage(
-              {
-                kind: "tracks",
-                albumId: album.id,
-                page: number,
-                pageSize,
-                availableOnly: false,
-              },
-              { signal },
-            );
-            pages.push(page);
-            if (!page.hasMore || !page.tracks.length) break;
-          }
-          return {
-            tracks: pages.flatMap((page) => (Array.isArray(page.tracks) ? page.tracks : [])),
-            page: {
-              ...pages[0],
-              artists: pages.flatMap((page) => page.artists),
-              albums: pages.flatMap((page) => page.albums),
-            },
-          };
-        },
-        staleTime: 5 * 60 * 1000,
-      });
-      const tracks = result.tracks;
-      const page = result.page;
+      const { tracks, page } = await fetchAlbumTracks(album.id, album.releaseGroupMbid);
       setLibrary((current) => mergeAlbumTrackPageIntoLibrary(current, page, album.id, tracks));
       return tracks;
     },
@@ -718,6 +588,20 @@ export function useLibraryActions({
     ],
   );
 
+  const libraryPlaylistTrack = useCallback(
+    (track: LibraryPageTrack, lookup: LibraryLookup | null = null) => {
+      const album = getAlbumForTrack(track, lookup?.albumsById);
+      const artist = getArtistForAlbum(album, lookup?.artistsById);
+      return buildStaticPlaylistTrackPayload({
+        ...resolveTrackCommonMeta(track, album, artist),
+        albumName: album?.title || "",
+        libraryTrackId: parseNumericTrackId(track.id),
+        libraryAlbumId: album?.id ?? null,
+      });
+    },
+    [getAlbumForTrack, getArtistForAlbum],
+  );
+
   const saveLibraryTracksToPlaylist = useCallback(
     async (
       tracks: LibraryPageTrack[],
@@ -725,11 +609,7 @@ export function useLibraryActions({
       { lookup = null, ...options }: SaveTracksOptions,
     ) => {
       const payloads = tracks
-        .map((track) => {
-          const album = getAlbumForTrack(track, lookup?.albumsById);
-          const artist = getArtistForAlbum(album, lookup?.artistsById);
-          return buildPlaylistPayloadForTrack(track, album, artist);
-        })
+        .map((track) => libraryPlaylistTrack(track, lookup))
         .filter((payload) => payload.artistName && payload.trackName);
       if (!payloads.length) {
         showError(
@@ -739,7 +619,7 @@ export function useLibraryActions({
       }
       await savePlaylistTracks(payloads, target, options);
     },
-    [getAlbumForTrack, getArtistForAlbum, savePlaylistTracks, showError],
+    [libraryPlaylistTrack, savePlaylistTracks, showError],
   );
 
   const addLibraryTrackToPlaylist = useCallback(
@@ -769,7 +649,7 @@ export function useLibraryActions({
   const canDeleteAlbum = hasPermission("deleteAlbum");
   const canDeleteTrack = hasPermission("deleteTrack") || canDeleteAlbum;
   const canAddTracks = hasPermission("addAlbum");
-  const canSearchManually = canAddTracks && hasPermission("accessPlaylists");
+  const canSearchManually = canAddTracks && canUsePlaylists;
   const canChangeMonitoring = hasPermission("changeMonitoring");
   const canEditArtwork = !isPreviewLibrary && (canAddTracks || canChangeMonitoring);
   const { isAlbumDownloading, isTrackDownloading } = useActiveDownloads();
@@ -918,7 +798,7 @@ export function useLibraryActions({
         return result;
       } catch (requestError) {
         setTrackDownloadStates(({ [key]: _, ...rest }) => rest);
-        showError(getApiErrorMessage(requestError, "Failed to add track to library"));
+        showError(getApiErrorMessage(requestError, "Couldn’t add the track to your Library"));
         return null;
       }
     },
@@ -928,49 +808,38 @@ export function useLibraryActions({
   const handleReSearchLibraryTrack = useCallback(
     async (track: LibraryPageTrack, album: LibraryAlbum, { manual = false } = {}) => {
       if (!track.id || !album.id || isPreviewLibrary || !canAddTracks) return;
-      const key = `${track.id}:${album.id}`;
-      setTrackResearchStates((current) => ({ ...current, [key]: true }));
-      try {
-        if (manual) {
-          setManualReplacement(
-            await getLibraryTrackReplacementJob(track.id, { albumId: album.id }),
-          );
-        } else {
-          await reSearchLibraryTrack(track.id, { albumId: album.id });
-          showSuccess(`Queued a replacement search for ${track.title || "track"}`);
-        }
-      } catch (requestError) {
-        showError(
-          getApiErrorMessage(
-            requestError,
-            manual ? "Failed to start a manual search" : "Failed to queue a replacement search",
-          ),
-        );
-      } finally {
-        setTrackResearchStates((current) => {
-          const { [key]: _, ...rest } = current;
-          return rest;
-        });
-      }
+      await runBusyAction(
+        `track-research:${track.id}:${album.id}`,
+        manual ? "Failed to start a manual search" : "Failed to queue a replacement search",
+        async () => {
+          if (manual) {
+            setManualReplacement(
+              await getLibraryTrackReplacementJob(track.id, { albumId: album.id }),
+            );
+          } else {
+            await reSearchLibraryTrack(track.id, { albumId: album.id });
+            showSuccess(`Queued a replacement search for ${track.title || "track"}`);
+          }
+        },
+      );
     },
-    [canAddTracks, isPreviewLibrary, showError, showSuccess],
+    [canAddTracks, isPreviewLibrary, runBusyAction, showSuccess],
   );
 
   const handleReSearchLibraryAlbum = async (album: LibraryAlbum) => {
     if (isPreviewLibrary || !canAddTracks) return;
-    setAlbumResearchStates((current) => ({ ...current, [album.id]: true }));
-    try {
-      const result = await reSearchLibraryAlbum(album.id);
-      showSuccess(
-        result.queued
-          ? `Queued replacement searches for ${album.title || "album"}`
-          : "No tracks have a known source to re-search",
-      );
-    } catch (requestError) {
-      showError(getApiErrorMessage(requestError, "Failed to queue album replacement searches"));
-    } finally {
-      setAlbumResearchStates(({ [album.id]: _, ...rest }) => rest);
-    }
+    await runBusyAction(
+      `album-research:${album.id}`,
+      "Failed to queue album replacement searches",
+      async () => {
+        const result = await reSearchLibraryAlbum(album.id);
+        showSuccess(
+          result.queued
+            ? `Queued replacement searches for ${album.title || "album"}`
+            : "No tracks have a known source to re-search",
+        );
+      },
+    );
   };
 
   const reportTagRefresh = (
@@ -1001,30 +870,20 @@ export function useLibraryActions({
 
   const handleRefreshAlbumTags = async (album: LibraryAlbum) => {
     if (isPreviewLibrary || !canAddTracks || !album.releaseGroupMbid) return;
-    setAlbumTagRefreshStates((current) => ({ ...current, [album.id]: true }));
-    try {
+    await runBusyAction(`album-tags:${album.id}`, "Failed to refresh album tags", async () => {
       const result = await refreshLibraryAlbumTags(album.id);
       invalidateAfterTagRefresh();
       reportTagRefresh(result.retag);
-    } catch (requestError) {
-      showError(getApiErrorMessage(requestError, "Failed to refresh album tags"));
-    } finally {
-      setAlbumTagRefreshStates(({ [album.id]: _, ...rest }) => rest);
-    }
+    });
   };
 
   const handleRefreshArtistTags = async (artist: LibraryArtist) => {
     if (isPreviewLibrary || !canEditArtistMbid) return;
-    setArtistTagRefreshStates((current) => ({ ...current, [artist.id]: true }));
-    try {
+    await runBusyAction(`artist-tags:${artist.id}`, "Failed to refresh artist tags", async () => {
       const result = await refreshLibraryArtistTags(artist.id);
       invalidateAfterTagRefresh();
       reportTagRefresh(result.retag, result.albums);
-    } catch (requestError) {
-      showError(getApiErrorMessage(requestError, "Failed to refresh artist tags"));
-    } finally {
-      setArtistTagRefreshStates(({ [artist.id]: _, ...rest }) => rest);
-    }
+    });
   };
 
   const refreshArtistTagsMenuItem = (artist: LibraryArtist): LibraryMenuItem[] =>
@@ -1037,7 +896,7 @@ export function useLibraryActions({
             id: "refresh-tags",
             label: "Refresh tags",
             icon: Tag,
-            disabled: artistTagRefreshStates[artist.id] === true,
+            disabled: busyActions.has(`artist-tags:${artist.id}`),
             onSelect: () => void handleRefreshArtistTags(artist),
           },
         ]
@@ -1196,15 +1055,15 @@ export function useLibraryActions({
   );
 
   const playableTracks = useCallback(
-    (tracks: LibraryPageTrack[], lookup: LibraryLookup | null = null) => {
-      const playable = tracks
-        .map((track) => buildPlayableTrack(track, lookup))
-        .filter((track) => track.src);
-      if (!playable.length) showError("No playable tracks in this selection.");
-      return playable;
-    },
-    [buildPlayableTrack, showError],
+    (tracks: LibraryPageTrack[], lookup: LibraryLookup | null) =>
+      tracks.map((track) => buildPlayableTrack(track, lookup)).filter((track) => track.src),
+    [buildPlayableTrack],
   );
+
+  const loadPlayableCollection = async (load: () => Promise<LibraryCollection>) => {
+    const { tracks, lookup } = await load();
+    return playableTracks(tracks, lookup);
+  };
 
   const playTracks = useCallback(
     (
@@ -1214,14 +1073,14 @@ export function useLibraryActions({
       lookup: LibraryLookup | null = null,
     ) => {
       const playable = playableTracks(tracks, lookup);
-      if (!playable.length) return;
+      if (!playable.length) return showError("No playable tracks in this selection.");
       playQueue(playable, {
         startTrackId: startTrack?.id ?? null,
         shuffle,
         source: LIBRARY_SOURCE,
       });
     },
-    [playQueue, playableTracks],
+    [playQueue, playableTracks, showError],
   );
 
   const startServerLibraryQueue = useCallback(
@@ -1276,6 +1135,55 @@ export function useLibraryActions({
     [buildPlayableTrack, isPreviewLibrary, playTracks, startServerLibraryQueue],
   );
 
+  const loadArtistTracks = useCallback(
+    async (artist: LibraryArtist) => {
+      if (isPreviewLibrary) {
+        return {
+          tracks: library.albums
+            .filter((album) => String(album.artistId) === String(artist.id))
+            .flatMap(getAlbumTracks),
+          lookup: null,
+        };
+      }
+      const pages = [];
+      for (let page = 1; ; page += 1) {
+        const result = await getLibraryPage({
+          kind: "tracks",
+          artistId: artist.id,
+          page,
+          pageSize: LIBRARY_PAGE_SIZE,
+          availableOnly: true,
+        });
+        pages.push(result);
+        if (!result.hasMore) break;
+      }
+      const lookup = lookupWithPages(pages);
+      const position = (track: LibraryTrack) => {
+        const album = getAlbumForTrack(track, lookup.albumsById);
+        const relation = track.albums.find((entry) => String(entry.albumId) === String(album?.id));
+        return {
+          released: album?.releaseDate || "",
+          album: album?.title || "",
+          disc: Number(relation?.discNumber || 0),
+          number: Number(relation?.trackNumber || 0),
+        };
+      };
+      const tracks = pages
+        .flatMap((page) => (Array.isArray(page.tracks) ? page.tracks : []))
+        .map((track) => ({ track, position: position(track) }))
+        .sort(
+          (left, right) =>
+            left.position.released.localeCompare(right.position.released) ||
+            left.position.album.localeCompare(right.position.album) ||
+            left.position.disc - right.position.disc ||
+            left.position.number - right.position.number,
+        )
+        .map(({ track }) => track);
+      return { tracks, lookup };
+    },
+    [getAlbumForTrack, getAlbumTracks, isPreviewLibrary, library.albums, lookupWithPages],
+  );
+
   const loadAlbumCollection = useCallback(
     async (album: LibraryAlbum) => ({ tracks: await loadAlbumTracks(album), lookup: null }),
     [loadAlbumTracks],
@@ -1308,58 +1216,36 @@ export function useLibraryActions({
     (load: () => Promise<LibraryCollection>, position: "next" | "end") =>
       withCollection(load, ({ tracks, lookup }) => {
         const playable = playableTracks(tracks, lookup);
-        if (!playable.length) return;
+        if (!playable.length) return showError("No playable tracks in this selection.");
         const insert = position === "next" ? queueNext : addToQueue;
         if (insert(playable, { source: LIBRARY_SOURCE }) === "queued") {
           showSuccess(position === "next" ? "Playing next" : "Added to queue");
         }
       }),
-    [addToQueue, playableTracks, queueNext, showSuccess, withCollection],
+    [addToQueue, playableTracks, queueNext, showError, showSuccess, withCollection],
   );
 
-  const toggleFavorite = useCallback(
-    async (
-      kind: "artist" | "album" | "song",
-      entity: LibraryArtist | LibraryAlbum | LibraryPageTrack,
-    ) => {
-      const id = favoriteId(kind, entity);
-      if (!id || id.endsWith(":") || favoriteMutationInFlightRef.current) return;
-      const nextStarred = !favoriteIds.has(id);
-      const applyFavorite = (ids: string[], starred: boolean) =>
-        setFavoriteIds((current) => applyFavoriteSetChange(current, ids, starred));
-      if (isPreviewLibrary) {
-        applyFavorite([id], nextStarred);
-        return;
-      }
-      const previous = favoriteIds;
-      favoriteMutationInFlightRef.current = true;
-      setPendingFavorite(id);
-      applyFavorite([id], nextStarred);
-      const name = "name" in entity ? entity.name : entity.title;
-      try {
-        const result = await updateLibraryFavorites([id], nextStarred);
-        const changedIds = Array.isArray(result.changedIds) ? result.changedIds : [];
-        applyFavorite(changedIds, nextStarred);
-        if (!nextStarred) {
-          showFavoriteRemoved(toast, {
-            name,
-            removed: result.removed,
-            restore: () => applyFavorite(changedIds, true),
-            revert: () => applyFavorite(changedIds, false),
-            onRestored: () =>
-              queryClient.invalidateQueries({ queryKey: queryKeys.libraryViewPrefix }),
-          });
-        }
-      } catch (requestError) {
-        setFavoriteIds(previous);
-        showError(formatFavoriteErrorMessage(nextStarred, name, requestError));
-      } finally {
-        favoriteMutationInFlightRef.current = false;
-        setPendingFavorite(null);
-      }
-    },
-    [favoriteIds, isPreviewLibrary, setFavoriteIds, showError, toast],
-  );
+  function favoriteFor(
+    kind: "artist" | "album" | "song",
+    entity: LibraryArtist | LibraryAlbum | LibraryPageTrack,
+  ) {
+    const id = favoriteId(kind, entity);
+    const name = "name" in entity ? entity.name : entity.title;
+    return favoriteAction(name || "this item", {
+      id,
+      active: favoriteIds.has(id),
+      apply: (active) =>
+        queryClient.setQueryData(libraryQueryKey, (current) => {
+          if (!current && !forcePreview) return current;
+          const next = new Set(
+            current?.favoriteIds ?? (forcePreview ? libraryPreviewFavorites : []),
+          );
+          if (active) next.add(id);
+          else next.delete(id);
+          return { ...current, favoriteIds: next };
+        }),
+    });
+  }
 
   const playTrack = useCallback(
     (
@@ -1517,7 +1403,7 @@ export function useLibraryActions({
               id: "refresh-tags",
               label: "Refresh tags",
               icon: Tag,
-              disabled: albumTagRefreshStates[album.id] === true,
+              disabled: busyActions.has(`album-tags:${album.id}`),
               onSelect: () => void handleRefreshAlbumTags(album),
             },
           ]
@@ -1528,7 +1414,7 @@ export function useLibraryActions({
               id: "research",
               label: "Re-search",
               icon: RefreshCw,
-              disabled: albumResearchStates[album.id] === true,
+              disabled: busyActions.has(`album-research:${album.id}`),
               onSelect: () => handleReSearchLibraryAlbum(album),
             },
           ]
@@ -1548,9 +1434,6 @@ export function useLibraryActions({
     } = {},
   ): LibraryMenuItem[] => {
     const friendOnly = isFriendOnlySources(album.sources);
-    const manageItems = groupMenuItems(buildAlbumManageItems(album, artist, friendOnly), [
-      monitoringItem,
-    ]);
     const deleteItem: LibraryMenuItem | null =
       canDeleteAlbum && album.managed && !friendOnly
         ? {
@@ -1561,32 +1444,28 @@ export function useLibraryActions({
             onSelect: () => openLibraryRemoval({ kind: "album", entity: album }),
           }
         : null;
-    return groupMenuItems(
-      queueItems,
+    const manageItems = groupMenuItems(
       [
-        addToPlaylistItem,
-        ...buildAlbumFriendCopyItems(album),
-        !friendOnly ? shareMenuItem({ kind: "album", entity: album }, { artist }) : null,
         {
           id: "info",
           label: "View info",
           icon: Info,
           onSelect: () => openLibraryInfo({ kind: "album", entity: album }, { artist }),
         },
-        ...extra,
+        ...buildAlbumManageItems(album, artist, friendOnly),
       ],
+      [monitoringItem],
+      [deleteItem],
+    );
+    return groupMenuItems(
+      queueItems,
       [
-        manageItems.length > 0
-          ? {
-              id: "manage",
-              label: "Manage",
-              icon: SlidersHorizontal,
-              submenuItems: manageItems,
-            }
-          : null,
-        ...pluginMenuItems("album", { albumId: album.id }),
-        deleteItem,
+        addToPlaylistItem,
+        ...buildAlbumFriendCopyItems(album),
+        ...extra,
+        !friendOnly ? shareMenuItem({ kind: "album", entity: album }, { artist }) : null,
       ],
+      [managementItem(manageItems), ...pluginMenuItems("album", { albumId: album.id })],
     );
   };
 
@@ -1594,44 +1473,7 @@ export function useLibraryActions({
     load: () => Promise<LibraryCollection>,
     disabled = false,
     radio?: { seed: RadioSeed; label: string },
-  ) =>
-    loungeRole === "listener"
-      ? [
-          {
-            id: "queue-add",
-            label: "Add to Lounge",
-            icon: ListEnd,
-            disabled: disabled || !lounge?.guestQueueEnabled,
-            onSelect: () => queueCollection(load, "end"),
-          },
-        ]
-      : [
-          {
-            id: "queue-next",
-            label: "Play next",
-            icon: ListStart,
-            disabled,
-            onSelect: () => queueCollection(load, "next"),
-          },
-          {
-            id: "queue-add",
-            label: "Add to queue",
-            icon: ListEnd,
-            disabled,
-            onSelect: () => queueCollection(load, "end"),
-          },
-          ...(radio
-            ? [
-                {
-                  id: "radio",
-                  label: "Start radio",
-                  icon: Radio,
-                  disabled,
-                  onSelect: () => startRadio(radio.seed, { label: radio.label }),
-                },
-              ]
-            : []),
-        ];
+  ) => queueItemsFor((position) => queueCollection(load, position), disabled, radio);
 
   const collectionAddToPlaylistItem = ({
     key,
@@ -1643,32 +1485,73 @@ export function useLibraryActions({
     label: string;
     defaultName: string;
     load: () => Promise<LibraryCollection>;
-  }): LibraryMenuItem => ({
-    id: "add-to-playlist",
-    label: "Add to playlist",
-    icon: Plus,
-    submenuContent: ({ closeMenu }) => (
-      <Suspense fallback={null}>
-        <TrackPlaylistPickerContent
-          playlists={staticPlaylists}
-          loading={playlistsLoading}
-          saving={playlistSavingKey === key}
-          error={playlistsError}
-          defaultNewPlaylistName={reserveUniquePlaylistName(staticPlaylists, defaultName)}
-          onSelect={async (target: PlaylistTarget) => {
-            await withCollection(load, ({ tracks, lookup }) =>
-              saveLibraryTracksToPlaylist(
-                tracks.filter((track) => firstAvailableFile(track)),
-                target,
-                { key, label, defaultName, lookup },
-              ),
-            );
-            closeMenu();
-          }}
-        />
-      </Suspense>
-    ),
-  });
+  }): LibraryMenuItem | null => {
+    if (!canUsePlaylists) return null;
+    return {
+      id: "add-to-playlist",
+      label: "Add to playlist",
+      icon: Plus,
+      submenuContent: ({ closeMenu }) => (
+        <Suspense fallback={null}>
+          <TrackPlaylistPickerContent
+            playlists={staticPlaylists}
+            loading={playlistsLoading}
+            saving={playlistSavingKey === key}
+            error={playlistsError}
+            defaultNewPlaylistName={reserveUniquePlaylistName(staticPlaylists, defaultName)}
+            onSelect={async (target: PlaylistTarget) => {
+              await withCollection(load, ({ tracks, lookup }) =>
+                saveLibraryTracksToPlaylist(
+                  tracks.filter((track) => firstAvailableFile(track)),
+                  target,
+                  { key, label, defaultName, lookup },
+                ),
+              );
+              closeMenu();
+            }}
+          />
+        </Suspense>
+      ),
+    };
+  };
+
+  const playableSelectionMenu = (
+    tracks: LibraryPageTrack[],
+    playlistItem?: LibraryMenuItem | null,
+  ): MusicMenu | null => {
+    const [first] = tracks;
+    if (!first) return null;
+    const addToPlaylist =
+      playlistItem ??
+      collectionAddToPlaylistItem({
+        key: "selection",
+        label: trackCountLabel(tracks.length),
+        defaultName: getDefaultTrackPlaylistName(first),
+        load: async () => ({ tracks, lookup: null }),
+      });
+    return {
+      items: groupMenuItems(
+        getQueueItems(
+          tracks.map((track) => buildPlayableTrack(track)),
+          { source: LIBRARY_SOURCE },
+        ),
+        [addToPlaylist],
+        pluginMenuItems("track", { trackIds: tracks.map((track) => track.id) }),
+      ),
+      onMenuOpen: loadStaticPlaylists,
+    };
+  };
+
+  const trackSelectionMenu =
+    (tracks: readonly LibraryPageTrack[]) =>
+    (keys: TrackListRow["key"][]): MusicMenu | null => {
+      const byKey = new Map(tracks.map((track) => [String(track.id), track]));
+      const picked = keys.flatMap((key) => {
+        const track = byKey.get(String(key));
+        return track && firstAvailableFile(track) ? [track] : [];
+      });
+      return playableSelectionMenu(picked);
+    };
 
   const albumAddToPlaylistItem = (album: LibraryAlbum, load: () => Promise<LibraryCollection>) =>
     collectionAddToPlaylistItem({
@@ -1699,7 +1582,7 @@ export function useLibraryActions({
     const researchAlbum = relation ? albumsById.get(String(relation.albumId)) : null;
     const researchDisabled =
       isPreviewLibrary ||
-      (researchAlbum != null && trackResearchStates[`${track.id}:${researchAlbum.id}`] === true);
+      (researchAlbum != null && busyActions.has(`track-research:${track.id}:${researchAlbum.id}`));
     return { researchFile, researchAlbum, researchDisabled };
   };
 
@@ -1839,7 +1722,7 @@ export function useLibraryActions({
     }
     return {
       id: "delete",
-      label: file ? "Delete track file…" : "Remove track from library…",
+      label: file ? "Delete track file…" : "Remove track from Library…",
       icon: Trash2,
       danger: true,
       onSelect: () => openLibraryRemoval({ kind: "track", entity: track }),
@@ -1905,7 +1788,7 @@ export function useLibraryActions({
     numericTrackId: number;
     friendCopyBusy: boolean;
   }) => {
-    if (!file && !awaitingRelease) {
+    if (!file && !awaitingRelease && canAddTracks) {
       return (
         <TooltipButton
           className="native-library-track__download"
@@ -1980,7 +1863,7 @@ export function useLibraryActions({
     downloadPending: boolean,
     downloadTrack: () => Promise<void>,
   ): LibraryMenuItem[] => {
-    if (file || awaitingRelease) return [];
+    if (file || awaitingRelease || !canAddTracks) return [];
     return [
       {
         id: "download",
@@ -2033,15 +1916,23 @@ export function useLibraryActions({
   }): LibraryMenuItem[] => {
     const manageItems = groupMenuItems(
       [
+        {
+          id: "info",
+          label: "View info",
+          icon: Info,
+          onSelect: () =>
+            openLibraryInfo({ kind: "track", entity: track }, { artist, album, trackNumber }),
+        },
         ...buildTrackEditItems(track, album, trackFriend, researchAlbum),
         ...buildTrackResearchItems(track, researchAlbum, researchFile, researchDisabled),
       ],
       buildTrackMonitoringItems(track, album, file, downloadPending),
+      [buildTrackDeleteItem(track, file)],
     );
     return groupMenuItems(
       queueItems,
       [
-        buildTrackAddToPlaylistItem(track),
+        canUsePlaylists && buildTrackAddToPlaylistItem(track),
         ...buildTrackFriendCopyItem(track, album, trackFriend, numericTrackId, friendCopyBusy),
         ...buildTrackDownloadMenuItems(
           file,
@@ -2053,7 +1944,7 @@ export function useLibraryActions({
         artistLink
           ? {
               id: "go-to-artist",
-              label: "Go to artist",
+              label: "Open artist",
               icon: User,
               to: artistLink,
             }
@@ -2061,32 +1952,14 @@ export function useLibraryActions({
         albumPath
           ? {
               id: "go-to-album",
-              label: "Go to album",
+              label: "Open album",
               icon: Music,
               to: albumPath,
             }
           : null,
         !trackFriend ? shareMenuItem({ kind: "track", entity: track }, { artist, album }) : null,
-        {
-          id: "info",
-          label: "View info",
-          icon: Info,
-          onSelect: () =>
-            openLibraryInfo({ kind: "track", entity: track }, { artist, album, trackNumber }),
-        },
       ],
-      [
-        manageItems.length > 0
-          ? {
-              id: "manage",
-              label: "Manage",
-              icon: SlidersHorizontal,
-              submenuItems: manageItems,
-            }
-          : null,
-        ...pluginMenuItems("track", { trackIds: [track.id] }),
-        buildTrackDeleteItem(track, file),
-      ],
+      [managementItem(manageItems), ...pluginMenuItems("track", { trackIds: [track.id] })],
     );
   };
 
@@ -2217,11 +2090,7 @@ export function useLibraryActions({
         items: trackMenuItems,
         onMenuOpen: loadStaticPlaylists,
       },
-      favorite: {
-        active: favoriteIds.has(favoriteId("song", track)),
-        pending: Boolean(pendingFavorite),
-        onToggle: () => toggleFavorite("song", track),
-      },
+      favorite: favoriteFor("song", track),
     };
   };
 
@@ -2378,6 +2247,7 @@ export function useLibraryActions({
     setLibrary,
     artistsById,
     albumsById,
+    tracksById,
     getAlbumTracks,
     loadAlbumTracks,
     getAlbumForTrack,
@@ -2391,6 +2261,7 @@ export function useLibraryActions({
     playlistSavingKey,
     savePlaylistTracks,
     canDeleteArtist,
+    canUsePlaylists,
     canAddTracks,
     canChangeMonitoring,
     canEditArtistMbid,
@@ -2409,9 +2280,10 @@ export function useLibraryActions({
     playTracks,
     playLibraryQueue,
     loadAlbumCollection,
+    loadPlayableCollection,
+    loadArtistTracks,
     playCollection,
-    pendingFavorite,
-    toggleFavorite,
+    favoriteFor,
     libraryArtistPath,
     libraryAlbumPath,
     shareMenuItem,
@@ -2423,6 +2295,9 @@ export function useLibraryActions({
     artistMonitoringMenuItem,
     collectionQueueItems,
     collectionAddToPlaylistItem,
+    libraryPlaylistTrack,
+    playableSelectionMenu,
+    trackSelectionMenu,
     albumAddToPlaylistItem,
     discoverArtistState,
     buildLibraryTrackRow,

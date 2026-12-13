@@ -1,7 +1,11 @@
 import { randomBytes, randomUUID } from "crypto";
 import { db } from "../../config/db-sqlite.ts";
 import { getDiscoverPlaylistPreset } from "../../config/discoverPlaylistPresets.ts";
-import { isImportProvider } from "../../../lib/importProviders.ts";
+import {
+  isImportProvider,
+  playlistSourceKey,
+  type NativeImportProvider,
+} from "../../../lib/importProviders.ts";
 import { isRecord } from "../../../lib/isRecord.ts";
 import { UUID_REGEX } from "../../../lib/uuid.ts";
 import { deletePlaylistArtworkState } from "../playlistArtworkState.ts";
@@ -86,6 +90,7 @@ interface FlowUpdates {
 }
 
 interface StoredImportSource {
+  syncDescription?: unknown;
   artworkUrl?: unknown;
   provider?: unknown;
   externalId?: unknown;
@@ -119,6 +124,7 @@ export interface StoredStaticPlaylist {
 }
 
 export interface StaticPlaylistUpdates {
+  sourceDescription?: string | null;
   name?: string;
   ownerUserId?: number | null;
   memberUserIds?: number[];
@@ -282,8 +288,14 @@ const normalizeFlow = (flow: StoredFlow) => {
   };
 };
 
-const normalizeArtworkUrl = (value: unknown) =>
-  typeof value === "string" && /^https?:\/\//i.test(value) ? value : null;
+function normalizeArtworkUrl(value: unknown, provider: string, externalId: string | null) {
+  if (typeof value !== "string") return null;
+  if (/^https?:\/\//i.test(value)) return value;
+  const id = /^\/api\/discover\/playlists\/discovery\/([a-z0-9-]+)\/cover\?v=[a-f0-9]{20}$/.exec(
+    value,
+  )?.[1];
+  return provider === "aurral-discovery" && id === externalId ? value : null;
+}
 
 export function isSyncedStaticPlaylist(
   playlist: Pick<StaticPlaylist, "importSource"> | null | undefined,
@@ -296,15 +308,17 @@ export function normalizeImportSource(value: StoredImportSource | null | undefin
   const provider = String(value.provider || "").trim();
   if (!isImportProvider(provider)) return null;
   const externalUsername = trimmedOrNull(value.externalUsername);
+  const externalId = trimmedOrNull(value.externalId);
   const syncIntervalHours = Number(value.syncIntervalHours);
   const hasSync =
     value.syncEnabled !== false && Number.isFinite(syncIntervalHours) && syncIntervalHours > 0;
   return {
     provider,
-    externalId: trimmedOrNull(value.externalId),
+    externalId,
     ...(externalUsername && { externalUsername }),
     externalName: trimmedOrNull(value.externalName),
-    artworkUrl: normalizeArtworkUrl(value.artworkUrl),
+    ...(typeof value.syncDescription === "boolean" && { syncDescription: value.syncDescription }),
+    artworkUrl: normalizeArtworkUrl(value.artworkUrl, provider, externalId),
     syncEnabled: hasSync,
     syncIntervalHours: hasSync ? Math.min(Math.max(Math.round(syncIntervalHours), 1), 168) : 0,
     keepRemovedTracks: value.keepRemovedTracks !== false,
@@ -341,8 +355,7 @@ const normalizeStaticPlaylist = (playlist: StoredStaticPlaylist | null | undefin
     sourceName: trimmedOrNull(source.sourceName),
     sourceFlowId: trimmedOrNull(source.sourceFlowId),
     discoverPresetId: trimmedOrNull(source.discoverPresetId),
-    description:
-      trimmedOrNull(source.description) || resolvePresetDescription(source.discoverPresetId),
+    description: trimmedOrNull(source.description),
     importSource: normalizeImportSource(source.importSource),
     recordHistory: source.recordHistory !== false,
     showTrackAvailability: source.showTrackAvailability === true,
@@ -649,7 +662,7 @@ function rowToStaticPlaylist(
     sourceName: row.source_name,
     sourceFlowId: row.source_flow_id,
     discoverPresetId: row.discover_preset_id,
-    description: row.description || resolvePresetDescription(row.discover_preset_id),
+    description: trimmedOrNull(row.description ?? resolvePresetDescription(row.discover_preset_id)),
     importSource,
     recordHistory: row.record_history === 1,
     showTrackAvailability: row.show_track_availability === 1,
@@ -754,7 +767,7 @@ function writeStaticPlaylistRow(playlist: StaticPlaylist, position: number) {
     playlist.sourceName,
     playlist.sourceFlowId,
     playlist.discoverPresetId,
-    playlist.description,
+    playlist.description ?? (playlist.discoverPresetId ? "" : null),
     playlist.importSource ? JSON.stringify(playlist.importSource) : null,
     playlist.recordHistory ? 1 : 0,
     playlist.showTrackAvailability ? 1 : 0,
@@ -894,21 +907,29 @@ function flowScheduleChanged(
   );
 }
 
+function mergePlaylistDescription(current: StaticPlaylist, patch: StaticPlaylistUpdates) {
+  const source = patch.importSource === undefined ? current.importSource : patch.importSource;
+  const syncDescription =
+    patch.description === undefined &&
+    (current.importSource?.syncDescription ?? !current.description);
+  let description = current.description;
+  if (patch.description !== undefined) description = patch.description;
+  else if (syncDescription && patch.sourceDescription !== undefined)
+    description = patch.sourceDescription;
+  return { description, importSource: source && { ...source, syncDescription } };
+}
+
 function mergeStaticPlaylistPatch(current: StaticPlaylist, patch: StaticPlaylistUpdates) {
   return {
+    ...mergePlaylistDescription(current, patch),
     name: patch.name ?? current.name,
     ownerUserId: patch.ownerUserId !== undefined ? patch.ownerUserId : current.ownerUserId,
     memberUserIds: patch.memberUserIds ?? current.memberUserIds,
     sourceName: patch.sourceName ?? current.sourceName,
-    description: patch.description !== undefined ? patch.description : current.description,
     recordHistory: pickBoolean(patch.recordHistory, current.recordHistory),
     showTrackAvailability: patch.showTrackAvailability ?? current.showTrackAvailability,
     sourceFlowId: patch.sourceFlowId ?? current.sourceFlowId,
     discoverPresetId: patch.discoverPresetId ?? current.discoverPresetId,
-    importSource:
-      patch.importSource !== undefined
-        ? normalizeImportSource(patch.importSource)
-        : current.importSource,
   };
 }
 
@@ -1234,6 +1255,16 @@ export const flowPlaylistConfig = {
     return this.getStaticPlaylists().filter((playlist) => isOwnedByUser(playlist, userId));
   },
 
+  findSyncedPlaylist(userId: number, provider: NativeImportProvider, externalId: string) {
+    return this.getStaticPlaylistsOwnedByUser(userId).find(
+      ({ importSource }) =>
+        importSource?.syncEnabled &&
+        importSource.externalId &&
+        playlistSourceKey(importSource.provider, importSource.externalId) ===
+          playlistSourceKey(provider, externalId),
+    );
+  },
+
   getStaticPlaylist(playlistId: string) {
     const id = String(playlistId || "").trim();
     if (!id) return null;
@@ -1289,7 +1320,7 @@ export const flowPlaylistConfig = {
       sourceFlowId,
       discoverPresetId,
       importSource,
-      description,
+      description: trimmedOrNull(description) || resolvePresetDescription(discoverPresetId),
       recordHistory,
       tracks: tracks.map((track) => ({ ...track, addedByUserId: null })),
       importedAt: Date.now(),

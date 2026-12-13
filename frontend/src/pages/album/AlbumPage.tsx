@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { AlbumFavoriteButton } from "../../components/CatalogFavoriteButton";
+import type { ComponentProps, ReactNode } from "react";
 import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
@@ -44,6 +45,7 @@ import {
 } from "../../hooks/useFriendLibraries.ts";
 import { useQueueTrackActions } from "../../hooks/useQueueTrackActions";
 import { useShareAction } from "../../hooks/useShareAction";
+import { albumShareItem } from "../../utils/shareLink";
 import { readAlbumRouteState } from "../../navigation/albumRoute.tsx";
 import { queryClient } from "../../queryClient.ts";
 import {
@@ -56,7 +58,6 @@ import { useReleaseGroupTracks } from "../../hooks/useReleaseGroupTracks.ts";
 import { formatArtistCredit } from "../../../../lib/artistCredit.ts";
 import { buildAlbumAddAction, countReleaseTracks } from "../../utils/albumAddAction";
 import {
-  favoriteId,
   firstAvailableFile,
   type LibraryAlbum,
   type LibraryArtist,
@@ -87,6 +88,7 @@ import { useAlbumDownload } from "./useAlbumDownload.ts";
 import { useLibraryAlbumState } from "./useLibraryAlbumState.ts";
 import { useReleaseCover } from "./useReleaseCover.ts";
 import { useAlbumEditions } from "./useAlbumEditions.tsx";
+import { AlbumGroupTabs, groupAlbumEntries, useAlbumGroups } from "./albumGroups.tsx";
 import { getApiErrorMessage } from "../../utils/api/errors.ts";
 import { LibraryScanProgress } from "../library/LibraryScanProgress.tsx";
 import { useLibraryRescan } from "../library/libraryRescans.ts";
@@ -272,7 +274,7 @@ function resolveLibraryRowOverrideTitle(
 function buildLibraryAlbumRow(params: {
   track: LibraryTrack;
   entry: AlbumEntry;
-  section: string | null | undefined;
+  section: ReactNode;
   popular: boolean;
   libraryAlbum: LibraryAlbum | null;
   libraryArtist: LibraryArtist | null;
@@ -339,14 +341,14 @@ function buildLibraryAlbumRow(params: {
     ...(showOwnedMark && { trailing: <OwnedTrackMark /> }),
     time: resolveLibraryTrackTime(hasFile, row.time, track, releaseTrack),
     timeMissing: false,
-    ...(previewPlayback?.onPlay && previewPlayback),
+    ...previewPlayback,
     ...(nextMenu && { menu: nextMenu }),
   };
 }
 
 function buildAlbumTrackRow(params: {
   entry: AlbumEntry;
-  section: string | null | undefined;
+  section: ReactNode;
   libraryAlbum: LibraryAlbum | null;
   libraryArtist: LibraryArtist | null;
   albumTracks: LibraryTrack[];
@@ -501,25 +503,15 @@ function buildAlbumMenuItems(params: {
       disabled: !params.artistName || !params.title,
       onSelect: () =>
         params.share(
-          {
-            kind: "album",
-            albumMbid: params.releaseGroupMbid,
-            artistMbid: params.artistMbid,
-            title: params.title,
-            artistName: params.artistName,
-            tracks: params.releaseTracks.map((track) => ({
-              title: track.title,
-              artistName: params.artistName,
-              albumTitle: params.title,
-              artistMbid: params.artistMbid,
+          albumShareItem(
+            {
               albumMbid: params.releaseGroupMbid,
-              trackMbid: track.mbid,
-              releaseMbid: track.releaseMbid,
-              durationMs: track.length,
-              trackNumber: track.trackNumber,
-              discNumber: track.discNumber,
-            })),
-          },
+              artistMbid: params.artistMbid,
+              title: params.title,
+              artistName: params.artistName,
+            },
+            params.releaseTracks,
+          ),
           params.title,
         ),
     },
@@ -594,25 +586,6 @@ function AlbumErrorState({
   );
 }
 
-function AlbumMetaSegmentContent({
-  segment,
-  editionSelect,
-}: {
-  segment: AlbumMetaSegment;
-  editionSelect: ReactNode;
-}) {
-  if (segment.edition) return <>{editionSelect}</>;
-  if (segment.partial) {
-    return (
-      <span className="native-library-card__status" data-tone="warning">
-        {segment.text}
-        <span className="sr-only"> available</span>
-      </span>
-    );
-  }
-  return <>{segment.text}</>;
-}
-
 function AlbumHeaderMeta({
   headerPending,
   albumFriend,
@@ -639,7 +612,8 @@ function AlbumHeaderMeta({
         <Fragment key={segment.edition ? "edition" : segment.text}>
           {index || albumFriend ? " · " : null}
           <span className="native-library-detail__meta-item">
-            <AlbumMetaSegmentContent segment={segment} editionSelect={editionSelect} />
+            {segment.edition ? editionSelect : segment.text}
+            {segment.partial && <span className="sr-only"> available</span>}
             {unmonitored && index === meta.length - 1 ? (
               <>
                 {" · "}
@@ -756,7 +730,7 @@ function buildAlbumPlayButtonProps(params: {
   }
   return {
     label: params.title || "Release",
-    playLabel: params.libraryResolving ? undefined : "Preview",
+    previewOnly: !params.libraryResolving,
     disabled: params.libraryResolving || params.preview.disabled,
     isPlaying: params.preview.isListPlaying,
     isShuffleEnabled: params.preview.isShuffleEnabled,
@@ -804,6 +778,9 @@ function AlbumCopyFromFriendButton({
 
 function AlbumHeaderActions({
   title,
+  releaseGroupMbid,
+  artistName,
+  artistMbid,
   libraryAlbum,
   albumTracks,
   albumPlayable,
@@ -811,7 +788,6 @@ function AlbumHeaderActions({
   isShuffleEnabled,
   libraryResolving,
   preview,
-  favoriteIds,
   actions,
   albumCopyFriend,
   albumCopyBusy,
@@ -827,6 +803,9 @@ function AlbumHeaderActions({
   menuItems,
 }: {
   title: string;
+  releaseGroupMbid: string | null;
+  artistName: string;
+  artistMbid: string | null;
   libraryAlbum: LibraryAlbum | null;
   albumTracks: LibraryTrack[];
   albumPlayable: boolean;
@@ -834,7 +813,6 @@ function AlbumHeaderActions({
   isShuffleEnabled: boolean;
   libraryResolving: boolean;
   preview: ReleasePreviewQueue;
-  favoriteIds: Set<string>;
   actions: LibraryActions;
   albumCopyFriend: FriendInfo;
   albumCopyBusy: boolean;
@@ -864,13 +842,15 @@ function AlbumHeaderActions({
     <>
       <CollectionPlayButtons {...playProps} />
       {libraryAlbum ? (
-        <FavoriteButton
-          active={favoriteIds.has(favoriteId("album", libraryAlbum))}
-          pending={Boolean(actions.pendingFavorite)}
-          label={title || "album"}
-          onClick={() => actions.toggleFavorite("album", libraryAlbum)}
+        <FavoriteButton label={title || "album"} {...actions.favoriteFor("album", libraryAlbum)} />
+      ) : (
+        <AlbumFavoriteButton
+          id={releaseGroupMbid}
+          name={title}
+          artistId={artistMbid}
+          artistName={artistName}
         />
-      ) : null}
+      )}
       <AlbumCopyFromFriendButton
         libraryAlbum={libraryAlbum}
         albumCopyFriend={albumCopyFriend}
@@ -936,11 +916,13 @@ function AlbumTracksSection({
   title,
   highlightKey,
   loading,
+  selectionMenu,
 }: {
   rows: TrackListRow[];
   title: string;
   highlightKey: string | null;
   loading: boolean;
+  selectionMenu: ComponentProps<typeof TrackList>["selectionMenu"];
 }) {
   if (rows.length) {
     return (
@@ -949,6 +931,7 @@ function AlbumTracksSection({
         rows={rows}
         variant="release"
         highlightKey={highlightKey}
+        selectionMenu={selectionMenu}
       />
     );
   }
@@ -1041,7 +1024,6 @@ function useAlbumLibraryContext(
     libraryQueryOptions,
     libraryQuery,
     isPreviewLibrary,
-    favoriteIds,
     libraryLoading,
     libraryAlbum,
     albumLookupQuery,
@@ -1436,6 +1418,7 @@ function useAlbumPresentation(params: {
   );
   const splitEditions = rel.editions.visible && releaseTracks.length > 0;
   const { listed, entries, hasMissingTracks, sections } = splitMergedEntries(merged, splitEditions);
+  const albumGroups = useAlbumGroups(lib.libraryAlbum, entries);
 
   const status = resolveAlbumAvailabilityState({
     libraryAlbum: lib.libraryAlbum,
@@ -1503,25 +1486,28 @@ function useAlbumPresentation(params: {
     playlists: lib.actions,
   });
   const friendCtx = useAlbumFriendContext(lib.isPreviewLibrary, lib.libraryAlbum, albumTracks);
-  const rows = entries.map((entry, index) =>
-    buildAlbumTrackRow({
-      entry,
-      section: sections[index],
-      libraryAlbum: lib.libraryAlbum,
-      libraryArtist: lib.libraryArtist,
-      albumTracks,
-      albumFriend: friendCtx.albumFriend,
-      connectedFriendsById: friendCtx.connectedFriendsById,
-      actions: lib.actions,
-      preview,
-      releaseRows,
-      getQueueItems: params.getQueueItems,
-      playbackSource,
-      previewRelease: rel.editions.previewRelease,
-      tracksPlaceholder,
-      splitEditions,
-      hasMissingTracks,
-      creditFor,
+  const rows = groupAlbumEntries(entries, sections, albumGroups.groups, computeEntryDurationMs).map(
+    ({ entry, section, override }) => ({
+      ...buildAlbumTrackRow({
+        entry,
+        section,
+        libraryAlbum: lib.libraryAlbum,
+        libraryArtist: lib.libraryArtist,
+        albumTracks,
+        albumFriend: friendCtx.albumFriend,
+        connectedFriendsById: friendCtx.connectedFriendsById,
+        actions: lib.actions,
+        preview,
+        releaseRows,
+        getQueueItems: params.getQueueItems,
+        playbackSource,
+        previewRelease: rel.editions.previewRelease,
+        tracksPlaceholder,
+        splitEditions,
+        hasMissingTracks,
+        creditFor,
+      }),
+      ...override,
     }),
   );
 
@@ -1548,6 +1534,8 @@ function useAlbumPresentation(params: {
     preview,
     friendCtx,
     rows,
+    selectionMenu: releaseRows.selectionMenu(entries),
+    groupTabs: albumGroups.tabs,
     highlightKey: findHighlightKey(entries, params.trackParam),
   };
 }
@@ -1688,6 +1676,9 @@ function AlbumPage() {
         }
         actions={
           <AlbumHeaderActions
+            releaseGroupMbid={rel.releaseGroupMbid}
+            artistName={rel.artistName}
+            artistMbid={rel.artistMbid}
             title={rel.title}
             libraryAlbum={lib.libraryAlbum}
             albumTracks={view.albumTracks}
@@ -1696,7 +1687,6 @@ function AlbumPage() {
             isShuffleEnabled={isShuffleEnabled}
             libraryResolving={view.status.libraryResolving}
             preview={view.preview}
-            favoriteIds={lib.favoriteIds}
             actions={lib.actions}
             albumCopyFriend={view.friendCtx.albumCopyFriend}
             albumCopyBusy={view.friendCtx.albumCopyBusy}
@@ -1729,11 +1719,13 @@ function AlbumPage() {
           />
         }
       />
+      <AlbumGroupTabs tabs={view.groupTabs} />
       <AlbumTracksSection
         rows={view.rows}
         title={rel.title}
         highlightKey={view.highlightKey}
         loading={lib.libraryLoading || view.tracksLoading}
+        selectionMenu={view.selectionMenu}
       />
       <AlbumLabelFooter rel={rel} />
       {lightboxOpen ? (
