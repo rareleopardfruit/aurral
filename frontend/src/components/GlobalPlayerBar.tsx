@@ -42,14 +42,13 @@ import {
   VolumeX,
 } from "./icons";
 import { useAudioConnect, useAudioQueue, useAudioVolume } from "../contexts/audioQueueContext";
-import { useToast } from "../contexts/ToastContext.tsx";
 import { useAuth } from "../contexts/AuthContext.tsx";
 import { useLounge } from "../contexts/LoungeContext.tsx";
 import { usePlayerFavorite } from "../hooks/useTrackFavorites.ts";
 import Tooltip from "./Tooltip";
 import TooltipButton from "./TooltipButton";
 import { groupMenuItems, LibraryItemMenu, type LibraryMenuItem } from "./LibraryItemMenu";
-import { UpNextQueue, type PlayerRailState } from "./PlayerQueue";
+import { UpNextQueue, useStopQueue, type PlayerRailState } from "./PlayerQueue";
 import PlayerLyrics from "./PlayerLyrics";
 import PlayerFriends, { FriendsDialog } from "./PlayerFriends";
 import PlayerInfoDialog, { type PlayerInfoState } from "./PlayerInfoDialog";
@@ -1180,7 +1179,7 @@ function DesktopPlayerControls({
   repeatMode,
   favorite,
   downloadAction,
-  onStop,
+  rail,
   onToggleShuffle,
   onToggleRepeat,
 }: {
@@ -1189,47 +1188,55 @@ function DesktopPlayerControls({
   repeatMode: "off" | "one" | "all";
   favorite: PlayerFavoriteState;
   downloadAction: DownloadAction | null;
-  onStop: () => void;
+  rail: PlayerRailState;
   onToggleShuffle: () => void;
   onToggleRepeat: () => void;
 }) {
-  const { preview } = useAudioQueue();
+  const queueShown = rail.open && rail.view === "queue";
   return (
     <div className="global-player__controls">
-      <TooltipButton
-        tooltipPlacement="top"
-        label={preview?.active ? "Stop preview" : "Stop and clear queue"}
-        onClick={onStop}
-        className="btn btn-secondary btn-sm btn-icon global-player__control global-player__stop"
-      >
-        <Stop className="artist-icon-sm" />
-      </TooltipButton>
-      <TooltipButton
-        tooltipPlacement="top"
-        label={isShuffleEnabled ? "Disable shuffle" : "Enable shuffle"}
-        onClick={onToggleShuffle}
-        className={`btn btn-secondary btn-sm btn-icon global-player__control global-player__shuffle${isShuffleEnabled ? " is-active" : ""}`}
-      >
-        <Shuffle className="artist-icon-sm" />
-      </TooltipButton>
-      <DesktopTransport />
-      <TooltipButton
-        tooltipPlacement="top"
-        label={REPEAT_LABELS[repeatMode]}
-        onClick={onToggleRepeat}
-        className={`btn btn-secondary btn-sm btn-icon global-player__control global-player__repeat${repeatMode !== "off" ? " is-active" : ""}`}
-      >
-        {repeatMode === "one" ? (
-          <Repeat1 className="artist-icon-sm" />
-        ) : (
-          <Repeat className="artist-icon-sm" />
-        )}
-      </TooltipButton>
-      <DesktopPlayerSaveOrFavorite
-        isPreview={isPreview}
-        downloadAction={downloadAction}
-        favorite={favorite}
-      />
+      <div className="global-player__control-group">
+        <DesktopPlayerSaveOrFavorite
+          isPreview={isPreview}
+          downloadAction={downloadAction}
+          favorite={favorite}
+        />
+        <TooltipButton
+          tooltipPlacement="top"
+          label={isShuffleEnabled ? "Disable shuffle" : "Enable shuffle"}
+          onClick={onToggleShuffle}
+          className={`btn btn-secondary btn-sm btn-icon global-player__control global-player__shuffle${isShuffleEnabled ? " is-active" : ""}`}
+        >
+          <Shuffle className="artist-icon-sm" />
+        </TooltipButton>
+      </div>
+      <div className="global-player__control-group">
+        <DesktopTransport />
+      </div>
+      <div className="global-player__control-group">
+        <TooltipButton
+          tooltipPlacement="top"
+          label={REPEAT_LABELS[repeatMode]}
+          onClick={onToggleRepeat}
+          className={`btn btn-secondary btn-sm btn-icon global-player__control global-player__repeat${repeatMode !== "off" ? " is-active" : ""}`}
+        >
+          {repeatMode === "one" ? (
+            <Repeat1 className="artist-icon-sm" />
+          ) : (
+            <Repeat className="artist-icon-sm" />
+          )}
+        </TooltipButton>
+        <TooltipButton
+          tooltipPlacement="top"
+          label={queueShown ? "Hide queue" : "Show queue"}
+          aria-pressed={queueShown}
+          aria-controls={rail.id}
+          onClick={() => (queueShown ? rail.setOpen(false) : rail.show("queue"))}
+          className={`btn btn-secondary btn-sm btn-icon global-player__control global-player__queue${queueShown ? " is-active" : ""}`}
+        >
+          <List className="artist-icon-sm" />
+        </TooltipButton>
+      </div>
     </div>
   );
 }
@@ -1247,7 +1254,7 @@ function DesktopPlayerBar({
   downloadAction,
   playerMenuItems,
   artworkNode,
-  onStop,
+  rail,
   onToggleShuffle,
   onToggleRepeat,
   onOpenStage,
@@ -1264,7 +1271,7 @@ function DesktopPlayerBar({
   downloadAction: DownloadAction | null;
   playerMenuItems: LibraryMenuItem[];
   artworkNode: ReactNode;
-  onStop: () => void;
+  rail: PlayerRailState;
   onToggleShuffle: () => void;
   onToggleRepeat: () => void;
   onOpenStage: () => void;
@@ -1288,7 +1295,7 @@ function DesktopPlayerBar({
           repeatMode={repeatMode}
           favorite={favorite}
           downloadAction={downloadAction}
-          onStop={onStop}
+          rail={rail}
           onToggleShuffle={onToggleShuffle}
           onToggleRepeat={onToggleRepeat}
         />
@@ -1552,7 +1559,6 @@ function GlobalPlayerBar({
   const sharePlain = useShareAction();
   const shareLibrary = useLibraryShareAction();
   const startRadio = useStartRadio();
-  const { addToast } = useToast();
   const favorite = usePlayerFavorite(isActive ? currentTrack : null);
   const { hasPermission } = useAuth();
   const { lounge, startLounge } = useLounge();
@@ -1598,14 +1604,7 @@ function GlobalPlayerBar({
 
   useNowPlayingTitle(resolveNowPlayingTitle(isActive, currentTrack, isPlaying, isStarting));
 
-  const stop = () => {
-    if (audio.preview?.active) return audio.preview.end();
-    const undo = audio.clearQueue();
-    addToast(
-      { message: "Queue cleared", action: { label: "Undo", onClick: undo }, duration: 8000 },
-      "success",
-    );
-  };
+  const stop = useStopQueue();
   const openLoungeQueue = () => {
     if (window.matchMedia("(min-width: 768px)").matches) {
       rail.show("queue");
@@ -1713,7 +1712,7 @@ function GlobalPlayerBar({
               </span>
             </TooltipButton>
           }
-          onStop={stop}
+          rail={rail}
           onToggleShuffle={audio.toggleShuffle}
           onToggleRepeat={audio.toggleRepeat}
           onOpenStage={openStage}

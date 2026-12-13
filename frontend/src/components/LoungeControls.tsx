@@ -469,15 +469,21 @@ export function LoungeQueuePanelHeader() {
   );
 }
 
-export function LoungeListenerQueueList() {
+export function LoungeListenerQueueList({ headingId }: { headingId?: string }) {
   const { lounge, role } = useLounge();
   if (!lounge || role !== "listener") return null;
 
   return (
-    <section className="player-queue__section" aria-label="Up next in Lounge">
-      <div className="player-queue__section-header">
-        <h3 className="player-queue__heading">Up next</h3>
-      </div>
+    <section
+      className="player-queue__section"
+      aria-label={headingId ? undefined : "Up next in Lounge"}
+      aria-labelledby={headingId}
+    >
+      {headingId ? null : (
+        <div className="player-queue__section-header">
+          <h3 className="player-queue__heading">Up next</h3>
+        </div>
+      )}
       {lounge.queue.length === 0 ? (
         <p className="player-queue__empty">
           {lounge.guestQueueEnabled
